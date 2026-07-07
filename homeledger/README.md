@@ -36,6 +36,55 @@ cd homeledger
 pytest
 ```
 
+## Production deployment
+
+The app ships with a `wsgi.py` entrypoint, a `Dockerfile`, and a
+`docker-compose.yml` for running behind gunicorn instead of the Flask dev
+server.
+
+`ProductionConfig` (selected automatically when `FLASK_ENV=production`, the
+default in the Docker image) requires two environment variables and fails
+fast at startup if they're missing:
+
+- `SECRET_KEY` — a random secret used to sign sessions/CSRF tokens
+- `DATABASE_URL` — a SQLAlchemy database URL (e.g. `sqlite:////data/homeledger.db`
+  for a persisted SQLite file, or a Postgres URL)
+
+It also sets `SESSION_COOKIE_SECURE=True`, so the app must sit behind HTTPS
+(a reverse proxy or platform load balancer doing TLS termination) — session
+cookies won't round-trip over plain HTTP in production mode.
+
+### With Docker Compose
+
+```bash
+cd homeledger
+SECRET_KEY=$(python -c "import secrets; print(secrets.token_hex(32))") docker compose up --build
+```
+
+This builds the image, runs it with gunicorn on port 8000, and persists the
+SQLite database in a named volume (`homeledger_data`) mounted at `/data`.
+
+### With plain Docker
+
+```bash
+cd homeledger
+docker build -t homeledger .
+docker run -p 8000:8000 \
+  -e SECRET_KEY=<your-secret> \
+  -e DATABASE_URL=sqlite:////data/homeledger.db \
+  -v homeledger_data:/data \
+  homeledger
+```
+
+### Without Docker
+
+```bash
+cd homeledger
+source venv/bin/activate
+FLASK_ENV=production SECRET_KEY=<your-secret> DATABASE_URL=<your-db-url> \
+  gunicorn -w 4 -b 0.0.0.0:8000 wsgi:app
+```
+
 ## Project structure
 
 ```
@@ -49,7 +98,10 @@ homeledger/
     templates/        # Jinja2 templates (Bootstrap 5)
     static/           # CSS
   tests/              # pytest test suite
-  config.py
-  run.py
+  config.py           # Config, TestConfig, ProductionConfig
+  run.py              # dev entrypoint (Flask dev server)
+  wsgi.py             # production entrypoint (gunicorn)
+  Dockerfile
+  docker-compose.yml
   requirements.txt
 ```
