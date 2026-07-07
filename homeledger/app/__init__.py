@@ -24,6 +24,7 @@ def load_user(user_id):
 def create_app(config_class=Config):
     app = Flask(__name__)
     app.config.from_object(config_class)
+    config_class.init_app(app)
 
     if app.config["SQLALCHEMY_DATABASE_URI"].startswith("sqlite:///") and not app.config["TESTING"]:
         db_path = app.config["SQLALCHEMY_DATABASE_URI"].replace("sqlite:///", "")
