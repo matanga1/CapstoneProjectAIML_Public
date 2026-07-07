@@ -1,77 +1,146 @@
-{% extends "base.html" %}
-{% block title %}Dashboard - HomeLedger{% endblock %}
-{% block content %}
-<h1 class="mb-4">Dashboard</h1>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HomeLedger</title>
+  <link href="/static/style.css" rel="stylesheet">
+</head>
+<body>
+  <nav class="navbar">
+    <span class="navbar-brand">HomeLedger</span>
+    <span class="navbar-text">Tick {{ home.current_tick }}</span>
+  </nav>
 
-<div class="row mb-4">
-  <div class="col-md-4">
-    <div class="card text-bg-success mb-3">
-      <div class="card-body">
-        <h6 class="card-title">Total Income</h6>
-        <p class="card-text fs-4">${{ "%.2f"|format(total_income) }}</p>
-      </div>
-    </div>
-  </div>
-  <div class="col-md-4">
-    <div class="card text-bg-danger mb-3">
-      <div class="card-body">
-        <h6 class="card-title">Total Expenses</h6>
-        <p class="card-text fs-4">${{ "%.2f"|format(total_expense) }}</p>
-      </div>
-    </div>
-  </div>
-  <div class="col-md-4">
-    <div class="card text-bg-primary mb-3">
-      <div class="card-body">
-        <h6 class="card-title">Balance</h6>
-        <p class="card-text fs-4">${{ "%.2f"|format(balance) }}</p>
-      </div>
-    </div>
-  </div>
-</div>
+  <div class="container">
+    {% if error %}
+    <div class="alert alert-danger">Tick failed: {{ error }}</div>
+    {% endif %}
 
-<div class="row">
-  <div class="col-md-6">
-    <h4>Recent Transactions</h4>
-    {% if recent_transactions %}
-    <table class="table table-striped">
-      <thead><tr><th>Date</th><th>Category</th><th>Description</th><th class="text-end">Amount</th></tr></thead>
-      <tbody>
-        {% for t in recent_transactions %}
-        <tr>
-          <td>{{ t.date }}</td>
-          <td>{{ t.category.name }}</td>
-          <td>{{ t.description or "" }}</td>
-          <td class="text-end {{ 'text-success' if t.type == 'income' else 'text-danger' }}">
-            {{ '+' if t.type == 'income' else '-' }}${{ "%.2f"|format(t.amount) }}
-          </td>
-        </tr>
+    <div class="page-header">
+      <div>
+        <h1>{{ home.address }}</h1>
+        <div class="text-muted">Owner: {{ home.owner_name }} &middot; Zip {{ home.zip_code }}</div>
+      </div>
+      <form action="/tick" method="post">
+        <button type="submit" class="btn btn-primary">Run Next Tick</button>
+      </form>
+    </div>
+
+    <div class="layout">
+      <div class="ledger-column">
+        <h2>Equipment</h2>
+        {% for e in equipment %}
+        <div class="card">
+          <div class="card-header">
+            <h3>{{ e.name }}</h3>
+            <span class="badge {{ 'badge-success' if e.confidence.value == 'verified' else 'badge-warning' }}">
+              {{ e.confidence.value }}
+            </span>
+          </div>
+          <div class="text-muted small">
+            {{ e.manufacturer }} {{ e.model }} &middot; category: {{ e.category }}
+            {% if e.install_date %} &middot; installed {{ e.install_date.date() }}{% endif %}
+            {% if e.expected_lifespan_years %} &middot; expected life {{ e.expected_lifespan_years }}y{% endif %}
+          </div>
+          {% if e.notes %}
+          <pre class="equipment-notes">{{ e.notes }}</pre>
+          {% endif %}
+        </div>
+        {% else %}
+        <p class="text-muted">No equipment on record.</p>
         {% endfor %}
-      </tbody>
-    </table>
-    {% else %}
-    <p class="text-muted">No transactions yet. <a href="{{ url_for('transactions.new_transaction') }}">Add one</a>.</p>
-    {% endif %}
-  </div>
 
-  <div class="col-md-6">
-    <h4>Budgets This Month ({{ current_month }})</h4>
-    {% if budget_progress %}
-      {% for b in budget_progress %}
-      <div class="mb-3">
-        <div class="d-flex justify-content-between">
-          <span>{{ b.category.name }}</span>
-          <span>${{ "%.2f"|format(b.spent) }} / ${{ "%.2f"|format(b.budgeted) }}</span>
+        <h2>Ledger Flags</h2>
+        {% if flags %}
+        <table>
+          <thead><tr><th>Severity</th><th>Title</th><th>Source</th><th>Status</th><th>Raised</th></tr></thead>
+          <tbody>
+            {% for f in flags %}
+            <tr>
+              <td><span class="badge {{ 'badge-danger' if f.severity.value == 'urgent' else ('badge-warning' if f.severity.value == 'warning' else 'badge-secondary') }}">{{ f.severity.value }}</span></td>
+              <td>{{ f.title }}</td>
+              <td>{{ f.source_agent }}</td>
+              <td>{{ f.status.value }}</td>
+              <td>{{ f.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="text-muted">No flags raised yet.</p>
+        {% endif %}
+
+        <h2>Maintenance Tasks</h2>
+        {% if tasks %}
+        <table>
+          <thead><tr><th>Title</th><th>Trigger</th><th>Due</th><th>Status</th></tr></thead>
+          <tbody>
+            {% for t in tasks %}
+            <tr>
+              <td>{{ t.title }}</td>
+              <td>{{ t.trigger_reason }}</td>
+              <td>{{ t.due_date.date() if t.due_date else "—" }}</td>
+              <td>{{ t.status.value }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="text-muted">No maintenance tasks yet.</p>
+        {% endif %}
+
+        <h2>Repair History</h2>
+        {% if repair_records %}
+        <table>
+          <thead><tr><th>Date</th><th>Description</th><th>Cost</th><th>Contractor</th></tr></thead>
+          <tbody>
+            {% for r in repair_records %}
+            <tr>
+              <td>{{ r.date.date() }}</td>
+              <td>{{ r.description }}</td>
+              <td>{{ "$%.2f"|format(r.cost) if r.cost else "—" }}</td>
+              <td>{{ r.contractor or "—" }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="text-muted">No repair history on file.</p>
+        {% endif %}
+
+        <h2>Engagement Profile</h2>
+        {% if engagement_profile %}
+        <div class="card">
+          <div class="small">
+            <div>Preferred channel: <strong>{{ engagement_profile.preferred_channel }}</strong></div>
+            <div>Tolerance: <strong>{{ engagement_profile.tolerance_urgent_per_week }}</strong> urgent nudges/week</div>
+            {% if engagement_profile.notes %}<div class="mt-2 text-muted">{{ engagement_profile.notes }}</div>{% endif %}
+            <div class="text-muted mt-2">Last updated tick {{ engagement_profile.last_updated_tick }}</div>
+          </div>
         </div>
-        <div class="progress">
-          <div class="progress-bar {{ 'bg-danger' if b.percent >= 100 else 'bg-success' }}"
-               role="progressbar" style="width: {{ b.percent }}%"></div>
+        {% else %}
+        <p class="text-muted">The orchestrator hasn't learned an engagement profile yet.</p>
+        {% endif %}
+      </div>
+
+      <div class="feed-column">
+        <h2>Agent Activity Feed</h2>
+        <div class="agent-feed">
+          {% for entry in agent_log %}
+          <div class="card agent-entry agent-entry-{{ entry.entry_type }}">
+            <div class="d-flex-between small">
+              <span><strong>{{ entry.agent_name }}</strong> &middot; {{ entry.entry_type }}</span>
+              <span class="text-muted">tick {{ entry.tick }}</span>
+            </div>
+            <pre class="agent-entry-content">{{ entry.content | tojson(indent=2) }}</pre>
+          </div>
+          {% else %}
+          <p class="text-muted">No agent activity yet. Click "Run Next Tick" to start the demo.</p>
+          {% endfor %}
         </div>
       </div>
-      {% endfor %}
-    {% else %}
-    <p class="text-muted">No budgets set for this month. <a href="{{ url_for('budgets.new_budget') }}">Set one</a>.</p>
-    {% endif %}
+    </div>
   </div>
-</div>
-{% endblock %}
+</body>
+</html>

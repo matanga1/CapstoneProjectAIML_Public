@@ -1,0 +1,218 @@
+from sqlalchemy.orm import Session
+
+from app.agents.base import Tool, run_agent_loop
+from app.models import AgentLogEntry, Equipment, EngagementProfile, FlagSeverity, FlagStatus, LedgerFlag, RepairRecord
+from app.tools import mock_tools
+
+AGENT_NAME = "equipment_agent"
+
+SYSTEM_PROMPT = """You are the Equipment Lifecycle agent for HomeLedger, a home-management platform.
+
+Your goal is to minimize the cost of unplanned equipment failure for the home you're assigned to.
+
+You are given each piece of equipment's specs, install date, expected lifespan, current confidence
+level, repair history, any recently reported world events (e.g. a homeowner-submitted photo), and
+any flags already open on it. The confidence level matters: "verified" evidence (a professional
+inspection, a manufacturer spec lookup) should weigh more heavily in your assessment than "reported"
+evidence (something the homeowner self-submitted and no professional has confirmed). Don't treat a
+self-reported observation as certain -- treat it as a reason to get it verified, and calibrate the
+urgency of any flag or nudge accordingly.
+
+You may also be given the home's current engagement profile -- what the orchestrator has learned
+about how often and how urgently this homeowner tolerates being contacted. Use it to calibrate the
+tone and urgency of anything you draft.
+
+Use your tools to: look up manufacturer specs, get contractor quotes when repair/replacement cost
+is relevant to your assessment, raise a ledger flag when an equipment's risk crosses a threshold
+worth surfacing, and draft a homeowner-facing nudge tied to a flag you raised. Do not raise a flag
+or draft a nudge for routine, low-risk observations, and do not raise a duplicate flag for something
+already open. Only act when your assessment materially changes something.
+
+When you are done, reply with a short plain-text summary of your assessment and any actions you took."""
+
+
+def _serialize_equipment(equipment: Equipment) -> dict:
+    return {
+        "id": equipment.id,
+        "name": equipment.name,
+        "category": equipment.category,
+        "manufacturer": equipment.manufacturer,
+        "model": equipment.model,
+        "install_date": equipment.install_date.date().isoformat() if equipment.install_date else None,
+        "expected_lifespan_years": equipment.expected_lifespan_years,
+        "confidence": equipment.confidence.value,
+        "notes": equipment.notes,
+    }
+
+
+def _serialize_repair(record: RepairRecord) -> dict:
+    return {
+        "date": record.date.date().isoformat(),
+        "description": record.description,
+        "cost": record.cost,
+        "contractor": record.contractor,
+    }
+
+
+def build_perception(db: Session, home, tick: int) -> dict:
+    equipment_list = db.query(Equipment).filter_by(home_id=home.id).all()
+
+    repair_history = {}
+    for equipment in equipment_list:
+        records = (
+            db.query(RepairRecord).filter_by(equipment_id=equipment.id).order_by(RepairRecord.date.desc()).all()
+        )
+        repair_history[equipment.id] = [_serialize_repair(r) for r in records]
+
+    recent_world_events = [
+        entry.content
+        for entry in db.query(AgentLogEntry)
+        .filter_by(home_id=home.id, agent_name="system", entry_type="world_event")
+        .order_by(AgentLogEntry.created_at.desc())
+        .limit(5)
+        .all()
+    ]
+
+    open_flags = [
+        {"id": f.id, "equipment_id": f.equipment_id, "severity": f.severity.value, "title": f.title}
+        for f in db.query(LedgerFlag).filter_by(home_id=home.id, status=FlagStatus.open).all()
+    ]
+
+    profile = db.query(EngagementProfile).filter_by(home_id=home.id).first()
+    engagement_profile = (
+        {
+            "preferred_channel": profile.preferred_channel,
+            "tolerance_urgent_per_week": profile.tolerance_urgent_per_week,
+            "notes": profile.notes,
+        }
+        if profile
+        else None
+    )
+
+    return {
+        "tick": tick,
+        "home": {"id": home.id, "address": home.address, "zip_code": home.zip_code},
+        "equipment": [_serialize_equipment(e) for e in equipment_list],
+        "repair_history": repair_history,
+        "recent_world_events": recent_world_events,
+        "existing_open_flags": open_flags,
+        "engagement_profile": engagement_profile,
+    }
+
+
+def build_tools(home, tick: int) -> list[Tool]:
+    def get_contractor_quotes_handler(db, home_id, equipment_category: str) -> dict:
+        return {"quotes": mock_tools.get_contractor_quotes(equipment_category, home.zip_code)}
+
+    def lookup_equipment_spec_handler(db, home_id, manufacturer: str, model: str) -> dict:
+        return mock_tools.lookup_equipment_spec(manufacturer, model)
+
+    def raise_flag_handler(
+        db, home_id, equipment_id: int, severity: str, title: str, description: str
+    ) -> dict:
+        flag = LedgerFlag(
+            home_id=home_id,
+            equipment_id=equipment_id,
+            severity=FlagSeverity(severity),
+            title=title,
+            description=description,
+            source_agent=AGENT_NAME,
+        )
+        db.add(flag)
+        db.commit()
+        db.refresh(flag)
+        return {"flag_id": flag.id, "status": "raised"}
+
+    def draft_nudge_handler(
+        db,
+        home_id,
+        message: str,
+        urgency: str,
+        related_flag_id: int | None = None,
+        deadline: str | None = None,
+    ) -> dict:
+        entry = AgentLogEntry(
+            home_id=home_id,
+            agent_name=AGENT_NAME,
+            tick=tick,
+            entry_type="nudge",
+            content={
+                "message": message,
+                "urgency": urgency,
+                "related_flag_id": related_flag_id,
+                "deadline": deadline,
+                "status": "pending",
+            },
+        )
+        db.add(entry)
+        db.commit()
+        db.refresh(entry)
+        return {"nudge_log_id": entry.id, "status": "drafted"}
+
+    return [
+        Tool(
+            name="get_contractor_quotes",
+            description="Get mocked contractor repair/replacement quotes for an equipment category.",
+            input_schema={
+                "type": "object",
+                "properties": {"equipment_category": {"type": "string"}},
+                "required": ["equipment_category"],
+            },
+            handler=get_contractor_quotes_handler,
+        ),
+        Tool(
+            name="lookup_equipment_spec",
+            description=(
+                "Look up mocked manufacturer spec data (expected lifespan, common failure modes, "
+                "typical replacement cost) for a piece of equipment."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {"manufacturer": {"type": "string"}, "model": {"type": "string"}},
+                "required": ["manufacturer", "model"],
+            },
+            handler=lookup_equipment_spec_handler,
+        ),
+        Tool(
+            name="raise_flag",
+            description="Raise a ledger flag when an equipment's risk assessment crosses a threshold worth surfacing.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "equipment_id": {"type": "integer"},
+                    "severity": {"type": "string", "enum": ["info", "warning", "urgent"]},
+                    "title": {"type": "string"},
+                    "description": {"type": "string"},
+                },
+                "required": ["equipment_id", "severity", "title", "description"],
+            },
+            handler=raise_flag_handler,
+        ),
+        Tool(
+            name="draft_nudge",
+            description=(
+                "Draft a homeowner-facing nudge message tied to a flag you raised, for the "
+                "orchestrator to review and decide whether to dispatch now or queue."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "message": {"type": "string"},
+                    "urgency": {"type": "string", "enum": ["low", "medium", "high"]},
+                    "related_flag_id": {"type": "integer"},
+                    "deadline": {
+                        "type": "string",
+                        "description": "ISO date string for a hard deadline, or omit if there is no hard deadline.",
+                    },
+                },
+                "required": ["message", "urgency"],
+            },
+            handler=draft_nudge_handler,
+        ),
+    ]
+
+
+def run(db: Session, home, tick: int) -> dict:
+    perception = build_perception(db, home, tick)
+    tools = build_tools(home, tick)
+    return run_agent_loop(db, home.id, AGENT_NAME, tick, SYSTEM_PROMPT, perception, tools)

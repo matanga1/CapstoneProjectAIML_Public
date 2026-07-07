@@ -1,88 +1,149 @@
-import secrets
-from datetime import date, datetime
+import enum
+from datetime import datetime
 
-from flask_login import UserMixin
+from sqlalchemy import JSON, Column, DateTime, Enum, Float, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import relationship
 
-from app import db
-
-
-def generate_join_code():
-    return secrets.token_hex(4)
+from app.db import Base
 
 
-class Household(db.Model):
-    __tablename__ = "households"
-
-    id = db.Column(db.Integer, primary_key=True)
-    name = db.Column(db.String(120), nullable=False)
-    join_code = db.Column(db.String(8), nullable=False, unique=True, default=generate_join_code)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
-
-    users = db.relationship("User", backref="household", lazy=True)
-    categories = db.relationship("Category", backref="household", lazy=True)
-    transactions = db.relationship("Transaction", backref="household", lazy=True)
-    budgets = db.relationship("Budget", backref="household", lazy=True)
-
-    def __repr__(self):
-        return f"<Household {self.name} ({self.join_code})>"
+class ConfidenceLevel(str, enum.Enum):
+    verified = "verified"
+    reported = "reported"
 
 
-class User(UserMixin, db.Model):
-    __tablename__ = "users"
-
-    id = db.Column(db.Integer, primary_key=True)
-    email = db.Column(db.String(255), nullable=False, unique=True)
-    password_hash = db.Column(db.String(255), nullable=False)
-    household_id = db.Column(db.Integer, db.ForeignKey("households.id"), nullable=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
-
-    def __repr__(self):
-        return f"<User {self.email}>"
+class FlagSeverity(str, enum.Enum):
+    info = "info"
+    warning = "warning"
+    urgent = "urgent"
 
 
-class Category(db.Model):
-    __tablename__ = "categories"
-    __table_args__ = (db.UniqueConstraint("household_id", "name", name="uq_category_household_name"),)
-
-    id = db.Column(db.Integer, primary_key=True)
-    household_id = db.Column(db.Integer, db.ForeignKey("households.id"), nullable=False)
-    name = db.Column(db.String(80), nullable=False)
-    type = db.Column(db.String(10), nullable=False)  # "income" or "expense"
-
-    transactions = db.relationship("Transaction", backref="category", lazy=True)
-    budgets = db.relationship("Budget", backref="category", lazy=True)
-
-    def __repr__(self):
-        return f"<Category {self.name} ({self.type})>"
+class FlagStatus(str, enum.Enum):
+    open = "open"
+    resolved = "resolved"
 
 
-class Transaction(db.Model):
-    __tablename__ = "transactions"
-
-    id = db.Column(db.Integer, primary_key=True)
-    household_id = db.Column(db.Integer, db.ForeignKey("households.id"), nullable=False)
-    date = db.Column(db.Date, nullable=False, default=date.today)
-    description = db.Column(db.String(255), nullable=True)
-    amount = db.Column(db.Numeric(10, 2), nullable=False)
-    type = db.Column(db.String(10), nullable=False)  # "income" or "expense"
-    category_id = db.Column(db.Integer, db.ForeignKey("categories.id"), nullable=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
-
-    def __repr__(self):
-        return f"<Transaction {self.type} {self.amount} on {self.date}>"
+class TaskStatus(str, enum.Enum):
+    pending = "pending"
+    scheduled = "scheduled"
+    completed = "completed"
+    skipped = "skipped"
 
 
-class Budget(db.Model):
-    __tablename__ = "budgets"
-    __table_args__ = (
-        db.UniqueConstraint("household_id", "category_id", "month", name="uq_budget_household_category_month"),
+class Home(Base):
+    __tablename__ = "homes"
+
+    id = Column(Integer, primary_key=True)
+    address = Column(String(255), nullable=False)
+    zip_code = Column(String(10), nullable=False)
+    owner_name = Column(String(120), nullable=False)
+    current_tick = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    equipment = relationship("Equipment", back_populates="home", cascade="all, delete-orphan")
+    maintenance_tasks = relationship("MaintenanceTask", back_populates="home", cascade="all, delete-orphan")
+    flags = relationship("LedgerFlag", back_populates="home", cascade="all, delete-orphan")
+    agent_log_entries = relationship("AgentLogEntry", back_populates="home", cascade="all, delete-orphan")
+    engagement_profile = relationship(
+        "EngagementProfile", back_populates="home", uselist=False, cascade="all, delete-orphan"
     )
 
-    id = db.Column(db.Integer, primary_key=True)
-    household_id = db.Column(db.Integer, db.ForeignKey("households.id"), nullable=False)
-    category_id = db.Column(db.Integer, db.ForeignKey("categories.id"), nullable=False)
-    month = db.Column(db.String(7), nullable=False)  # "YYYY-MM"
-    amount = db.Column(db.Numeric(10, 2), nullable=False)
 
-    def __repr__(self):
-        return f"<Budget {self.category_id} {self.month} {self.amount}>"
+class Equipment(Base):
+    __tablename__ = "equipment"
+
+    id = Column(Integer, primary_key=True)
+    home_id = Column(Integer, ForeignKey("homes.id"), nullable=False)
+    name = Column(String(120), nullable=False)
+    category = Column(String(60), nullable=False)
+    manufacturer = Column(String(120), nullable=True)
+    model = Column(String(120), nullable=True)
+    install_date = Column(DateTime, nullable=True)
+    expected_lifespan_years = Column(Integer, nullable=True)
+    confidence = Column(Enum(ConfidenceLevel), nullable=False, default=ConfidenceLevel.reported)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    home = relationship("Home", back_populates="equipment")
+    repair_records = relationship("RepairRecord", back_populates="equipment", cascade="all, delete-orphan")
+    flags = relationship("LedgerFlag", back_populates="equipment")
+    maintenance_tasks = relationship("MaintenanceTask", back_populates="equipment")
+
+
+class RepairRecord(Base):
+    __tablename__ = "repair_records"
+
+    id = Column(Integer, primary_key=True)
+    equipment_id = Column(Integer, ForeignKey("equipment.id"), nullable=False)
+    date = Column(DateTime, nullable=False)
+    description = Column(Text, nullable=False)
+    cost = Column(Float, nullable=True)
+    contractor = Column(String(120), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    equipment = relationship("Equipment", back_populates="repair_records")
+
+
+class MaintenanceTask(Base):
+    __tablename__ = "maintenance_tasks"
+
+    id = Column(Integer, primary_key=True)
+    home_id = Column(Integer, ForeignKey("homes.id"), nullable=False)
+    equipment_id = Column(Integer, ForeignKey("equipment.id"), nullable=True)
+    title = Column(String(200), nullable=False)
+    description = Column(Text, nullable=True)
+    trigger_reason = Column(String(200), nullable=True)
+    due_date = Column(DateTime, nullable=True)
+    status = Column(Enum(TaskStatus), nullable=False, default=TaskStatus.pending)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    completed_at = Column(DateTime, nullable=True)
+
+    home = relationship("Home", back_populates="maintenance_tasks")
+    equipment = relationship("Equipment", back_populates="maintenance_tasks")
+
+
+class LedgerFlag(Base):
+    __tablename__ = "ledger_flags"
+
+    id = Column(Integer, primary_key=True)
+    home_id = Column(Integer, ForeignKey("homes.id"), nullable=False)
+    equipment_id = Column(Integer, ForeignKey("equipment.id"), nullable=True)
+    severity = Column(Enum(FlagSeverity), nullable=False, default=FlagSeverity.info)
+    title = Column(String(200), nullable=False)
+    description = Column(Text, nullable=True)
+    source_agent = Column(String(60), nullable=False)
+    status = Column(Enum(FlagStatus), nullable=False, default=FlagStatus.open)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    resolved_at = Column(DateTime, nullable=True)
+
+    home = relationship("Home", back_populates="flags")
+    equipment = relationship("Equipment", back_populates="flags")
+
+
+class AgentLogEntry(Base):
+    __tablename__ = "agent_log_entries"
+
+    id = Column(Integer, primary_key=True)
+    home_id = Column(Integer, ForeignKey("homes.id"), nullable=False)
+    agent_name = Column(String(60), nullable=False)
+    tick = Column(Integer, nullable=False, default=0)
+    entry_type = Column(String(40), nullable=False)
+    content = Column(JSON, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    home = relationship("Home", back_populates="agent_log_entries")
+
+
+class EngagementProfile(Base):
+    __tablename__ = "engagement_profiles"
+
+    id = Column(Integer, primary_key=True)
+    home_id = Column(Integer, ForeignKey("homes.id"), nullable=False, unique=True)
+    preferred_channel = Column(String(40), nullable=False, default="email")
+    tolerance_urgent_per_week = Column(Integer, nullable=False, default=1)
+    notes = Column(JSON, nullable=True)
+    last_updated_tick = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    home = relationship("Home", back_populates="engagement_profile")
