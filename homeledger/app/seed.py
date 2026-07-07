@@ -14,9 +14,7 @@ DEFAULT_CATEGORIES = [
 ]
 
 
-def seed_default_categories():
-    if Category.query.first() is not None:
-        return
+def seed_default_categories(household_id):
     for name, category_type in DEFAULT_CATEGORIES:
-        db.session.add(Category(name=name, type=category_type))
+        db.session.add(Category(household_id=household_id, name=name, type=category_type))
     db.session.commit()

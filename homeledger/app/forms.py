@@ -1,6 +1,42 @@
 from flask_wtf import FlaskForm
-from wtforms import DateField, DecimalField, SelectField, StringField, SubmitField
-from wtforms.validators import DataRequired, Length, NumberRange, Optional
+from wtforms import DateField, DecimalField, PasswordField, SelectField, StringField, SubmitField
+from wtforms.validators import DataRequired, Email, EqualTo, Length, NumberRange, Optional, ValidationError
+
+from app.models import User
+
+
+class RegisterForm(FlaskForm):
+    household_name = StringField("Household Name", validators=[DataRequired(), Length(max=120)])
+    email = StringField("Email", validators=[DataRequired(), Email(), Length(max=255)])
+    password = PasswordField("Password", validators=[DataRequired(), Length(min=8)])
+    confirm_password = PasswordField(
+        "Confirm Password", validators=[DataRequired(), EqualTo("password", message="Passwords must match.")]
+    )
+    submit = SubmitField("Create Household")
+
+    def validate_email(self, field):
+        if User.query.filter_by(email=field.data.lower()).first() is not None:
+            raise ValidationError("An account with that email already exists.")
+
+
+class JoinHouseholdForm(FlaskForm):
+    join_code = StringField("Household Join Code", validators=[DataRequired(), Length(max=8)])
+    email = StringField("Email", validators=[DataRequired(), Email(), Length(max=255)])
+    password = PasswordField("Password", validators=[DataRequired(), Length(min=8)])
+    confirm_password = PasswordField(
+        "Confirm Password", validators=[DataRequired(), EqualTo("password", message="Passwords must match.")]
+    )
+    submit = SubmitField("Join Household")
+
+    def validate_email(self, field):
+        if User.query.filter_by(email=field.data.lower()).first() is not None:
+            raise ValidationError("An account with that email already exists.")
+
+
+class LoginForm(FlaskForm):
+    email = StringField("Email", validators=[DataRequired(), Email()])
+    password = PasswordField("Password", validators=[DataRequired()])
+    submit = SubmitField("Log In")
 
 
 class TransactionForm(FlaskForm):

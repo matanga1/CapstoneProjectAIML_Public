@@ -6,9 +6,9 @@ def _get_category_id(app, name):
         return Category.query.filter_by(name=name).first().id
 
 
-def test_create_transaction(app, client):
+def test_create_transaction(app, auth_client):
     category_id = _get_category_id(app, "Groceries")
-    response = client.post(
+    response = auth_client.post(
         "/transactions/new",
         data={
             "date": "2026-07-01",
@@ -26,9 +26,9 @@ def test_create_transaction(app, client):
         assert float(transaction.amount) == 42.50
 
 
-def test_edit_transaction(app, client):
+def test_edit_transaction(app, auth_client):
     category_id = _get_category_id(app, "Groceries")
-    client.post(
+    auth_client.post(
         "/transactions/new",
         data={
             "date": "2026-07-01",
@@ -42,7 +42,7 @@ def test_edit_transaction(app, client):
         transaction = Transaction.query.filter_by(description="Original").first()
         transaction_id = transaction.id
 
-    response = client.post(
+    response = auth_client.post(
         f"/transactions/{transaction_id}/edit",
         data={
             "date": "2026-07-02",
@@ -60,9 +60,9 @@ def test_edit_transaction(app, client):
         assert float(updated.amount) == 20.00
 
 
-def test_delete_transaction(app, client):
+def test_delete_transaction(app, auth_client):
     category_id = _get_category_id(app, "Groceries")
-    client.post(
+    auth_client.post(
         "/transactions/new",
         data={
             "date": "2026-07-01",
@@ -75,7 +75,7 @@ def test_delete_transaction(app, client):
     with app.app_context():
         transaction_id = Transaction.query.filter_by(description="To delete").first().id
 
-    response = client.post(f"/transactions/{transaction_id}/delete", follow_redirects=True)
+    response = auth_client.post(f"/transactions/{transaction_id}/delete", follow_redirects=True)
     assert response.status_code == 200
     with app.app_context():
         assert Transaction.query.get(transaction_id) is None
