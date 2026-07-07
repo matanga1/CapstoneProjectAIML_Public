@@ -23,6 +23,7 @@
         <a href="{{ url_for('transactions.edit_transaction', transaction_id=t.id) }}" class="btn btn-sm btn-outline-secondary">Edit</a>
         <form action="{{ url_for('transactions.delete_transaction', transaction_id=t.id) }}" method="post" class="d-inline"
               onsubmit="return confirm('Delete this transaction?');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button type="submit" class="btn btn-sm btn-outline-danger">Delete</button>
         </form>
       </td>

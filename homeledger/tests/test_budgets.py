@@ -6,9 +6,9 @@ def _get_category_id(app, name):
         return Category.query.filter_by(name=name).first().id
 
 
-def test_create_budget(app, client):
+def test_create_budget(app, auth_client):
     category_id = _get_category_id(app, "Groceries")
-    response = client.post(
+    response = auth_client.post(
         "/budgets/new",
         data={"category_id": category_id, "month": "2026-07", "amount": "300.00"},
         follow_redirects=True,
@@ -20,13 +20,13 @@ def test_create_budget(app, client):
         assert float(budget.amount) == 300.00
 
 
-def test_duplicate_budget_rejected(app, client):
+def test_duplicate_budget_rejected(app, auth_client):
     category_id = _get_category_id(app, "Groceries")
-    client.post(
+    auth_client.post(
         "/budgets/new",
         data={"category_id": category_id, "month": "2026-07", "amount": "300.00"},
     )
-    client.post(
+    auth_client.post(
         "/budgets/new",
         data={"category_id": category_id, "month": "2026-07", "amount": "400.00"},
     )
@@ -35,16 +35,16 @@ def test_duplicate_budget_rejected(app, client):
         assert count == 1
 
 
-def test_dashboard_shows_budget_progress(app, client):
+def test_dashboard_shows_budget_progress(app, auth_client):
     category_id = _get_category_id(app, "Groceries")
     from datetime import date
 
     current_month = date.today().strftime("%Y-%m")
-    client.post(
+    auth_client.post(
         "/budgets/new",
         data={"category_id": category_id, "month": current_month, "amount": "100.00"},
     )
-    client.post(
+    auth_client.post(
         "/transactions/new",
         data={
             "date": date.today().isoformat(),
@@ -54,6 +54,6 @@ def test_dashboard_shows_budget_progress(app, client):
             "description": "Test spend",
         },
     )
-    response = client.get("/")
+    response = auth_client.get("/")
     assert response.status_code == 200
     assert b"Groceries" in response.data

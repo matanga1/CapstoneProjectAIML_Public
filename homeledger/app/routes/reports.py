@@ -1,4 +1,5 @@
 from flask import Blueprint, render_template
+from flask_login import current_user, login_required
 from sqlalchemy import func
 
 from app import db
@@ -8,11 +9,14 @@ reports_bp = Blueprint("reports", __name__, url_prefix="/reports")
 
 
 @reports_bp.route("/")
+@login_required
 def index():
+    household_id = current_user.household_id
+
     spending_by_category = (
         db.session.query(Category.name, func.coalesce(func.sum(Transaction.amount), 0))
         .join(Transaction, Transaction.category_id == Category.id)
-        .filter(Transaction.type == "expense")
+        .filter(Transaction.household_id == household_id, Transaction.type == "expense")
         .group_by(Category.name)
         .order_by(func.sum(Transaction.amount).desc())
         .all()
@@ -24,6 +28,7 @@ def index():
             Transaction.type,
             func.coalesce(func.sum(Transaction.amount), 0),
         )
+        .filter(Transaction.household_id == household_id)
         .group_by("month", Transaction.type)
         .order_by("month")
         .all()

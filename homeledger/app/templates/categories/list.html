@@ -18,6 +18,7 @@
         <a href="{{ url_for('categories.edit_category', category_id=c.id) }}" class="btn btn-sm btn-outline-secondary">Edit</a>
         <form action="{{ url_for('categories.delete_category', category_id=c.id) }}" method="post" class="d-inline"
               onsubmit="return confirm('Delete this category?');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <button type="submit" class="btn btn-sm btn-outline-danger">Delete</button>
         </form>
       </td>
