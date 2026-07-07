@@ -3,4 +3,4 @@ Capstone Project work for Agentinc Product
 
 ## Projects
 
-- [`homeledger/`](homeledger/) - A Flask-based household finance tracker with ledger transactions, monthly budgets, and spending reports. See [homeledger/README.md](homeledger/README.md) for setup instructions.
+- [`homeledger/`](homeledger/) - HomeLedger: a home-management platform with a shared ledger and Claude tool-calling agents. See [homeledger/README.md](homeledger/README.md) for setup instructions.
