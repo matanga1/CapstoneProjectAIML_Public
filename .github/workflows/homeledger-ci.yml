@@ -1,0 +1,32 @@
+name: HomeLedger CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "homeledger/**"
+      - ".github/workflows/homeledger-ci.yml"
+  pull_request:
+    paths:
+      - "homeledger/**"
+      - ".github/workflows/homeledger-ci.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: homeledger
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run tests
+        run: python -m pytest -v
