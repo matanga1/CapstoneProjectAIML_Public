@@ -1,16 +1,57 @@
 # HomeLedger
 
-A simple household finance tracker built with Flask. Track income and expense
-transactions, set monthly budgets per category, and view spending reports.
+HomeLedger is a home-management platform, pitched primarily as an insurer
+bolt-on: carriers license it as a value-added feature on a premium policy
+tier, with maintenance/equipment agents that plausibly reduce claims (water
+damage, HVAC failure, roof/fire).
 
-## Features
+This is a runnable prototype: a shared ledger, two real Claude tool-calling
+agents (not hardcoded if/else), and an orchestrator that arbitrates between
+them. External integrations are mocked; the agent reasoning is real.
 
-- Household accounts: create a household or join an existing one with a share
-  code, so multiple household members see and edit the same ledger
-- Add, edit, and delete income/expense transactions
-- Organize transactions with custom categories
-- Set monthly budgets per expense category and track progress on the dashboard
-- Reports page with spending-by-category and income-vs-expense charts
+## Architecture
+
+- **Home Ledger Core** (`app/models.py`, SQLAlchemy) -- `Home`, `Equipment`,
+  `RepairRecord`, `MaintenanceTask`, `LedgerFlag`, `AgentLogEntry`,
+  `EngagementProfile`. `Equipment.confidence` (`verified` / `reported`) is
+  the field the whole verification story depends on: a professional
+  inspection or manufacturer spec lookup is trusted more than a homeowner's
+  self-submitted report.
+- **Equipment Lifecycle agent** (`app/agents/equipment_agent.py`) -- goal:
+  minimize the cost of unplanned equipment failure. Reads `equipment[]` +
+  `repair_history`; tools: `get_contractor_quotes`, `lookup_equipment_spec`,
+  `raise_flag`, `draft_nudge`.
+- **Maintenance agent** (`app/agents/maintenance_agent.py`) -- goal: keep
+  the home ahead of preventive-maintenance windows (seasonal/weather-
+  triggered, not a fixed calendar). Tools: `get_weather_forecast`,
+  `write_maintenance_task`, `draft_nudge`.
+- **Orchestrator** (`app/agents/orchestrator.py`, a meta-agent) -- doesn't
+  judge home condition itself; perceives both agents' drafted nudges via
+  `AgentLogEntry`, decides what dispatches now vs. queues (weighing
+  asymmetric urgency, e.g. a hard deadline vs. a soft one), and writes a
+  learned `EngagementProfile` that every agent's messaging step reads
+  before it speaks.
+- Every agent runs a real perceive -> plan (Claude tool-calling) -> act ->
+  observe loop via the shared `run_agent_loop()` wrapper in
+  `app/agents/base.py`, around the Anthropic Messages API (model
+  `claude-sonnet-5` by default, configurable via `CLAUDE_MODEL`).
+
+## Mocked external tools
+
+`app/tools/mock_tools.py`: `get_contractor_quotes` (contractor_net),
+`lookup_equipment_spec` (spec_db), `get_weather_forecast` (weather_api),
+`get_climate_zone` (climate_db) -- realistic canned/randomized data, no
+live API calls. Each function is clearly labeled `MOCKED` and swappable
+for a real integration later without touching the agents that call them.
+
+## Demo scenario
+
+One home, one piece of equipment: an 11-year-old Rheem Marathon water
+heater (12-year expected life), no service record in years, confidence
+`reported`. On tick 2, a scripted "world event" injects a homeowner-
+submitted photo report showing corrosion -- standing in for a real photo-
+upload integration -- giving the Equipment agent new evidence to revise its
+assessment against on a later tick.
 
 ## Setup
 
@@ -19,89 +60,50 @@ cd homeledger
 python -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
-python run.py
+cp .env.example .env
+# edit .env and set ANTHROPIC_API_KEY to run a real agent tick
+uvicorn app.main:app --reload
 ```
 
-The app will be available at `http://127.0.0.1:5000`. A SQLite database is
-created automatically at `instance/homeledger.db` on first run. Visit
-`/auth/register` to create a household (this seeds a default set of
-income/expense categories for it), or `/auth/join` to join an existing
-household using its share code, shown after registration and in the app
-navbar.
+Visit `http://127.0.0.1:8000/` for the dashboard: the ledger view
+(equipment, flags, maintenance tasks, repair history, engagement profile)
+plus a full agent activity feed and a **Run Next Tick** button. Each tick
+runs the Equipment agent, then the Maintenance agent, then the Orchestrator,
+in order, against the shared ledger.
 
-## Running tests
-
-```bash
-cd homeledger
-pytest
-```
-
-## Production deployment
-
-The app ships with a `wsgi.py` entrypoint, a `Dockerfile`, and a
-`docker-compose.yml` for running behind gunicorn instead of the Flask dev
-server.
-
-`ProductionConfig` (selected automatically when `FLASK_ENV=production`, the
-default in the Docker image) requires two environment variables and fails
-fast at startup if they're missing:
-
-- `SECRET_KEY` — a random secret used to sign sessions/CSRF tokens
-- `DATABASE_URL` — a SQLAlchemy database URL (e.g. `sqlite:////data/homeledger.db`
-  for a persisted SQLite file, or a Postgres URL)
-
-It also sets `SESSION_COOKIE_SECURE=True`, so the app must sit behind HTTPS
-(a reverse proxy or platform load balancer doing TLS termination) — session
-cookies won't round-trip over plain HTTP in production mode.
-
-### With Docker Compose
-
-```bash
-cd homeledger
-SECRET_KEY=$(python -c "import secrets; print(secrets.token_hex(32))") docker compose up --build
-```
-
-This builds the image, runs it with gunicorn on port 8000, and persists the
-SQLite database in a named volume (`homeledger_data`) mounted at `/data`.
-
-### With plain Docker
-
-```bash
-cd homeledger
-docker build -t homeledger .
-docker run -p 8000:8000 \
-  -e SECRET_KEY=<your-secret> \
-  -e DATABASE_URL=sqlite:////data/homeledger.db \
-  -v homeledger_data:/data \
-  homeledger
-```
-
-### Without Docker
-
-```bash
-cd homeledger
-source venv/bin/activate
-FLASK_ENV=production SECRET_KEY=<your-secret> DATABASE_URL=<your-db-url> \
-  gunicorn -w 4 -b 0.0.0.0:8000 wsgi:app
-```
+Without `ANTHROPIC_API_KEY` set, the dashboard and ledger views work fine,
+but clicking "Run Next Tick" will surface an error banner (the agents need
+a real model call to reason and act). The mocked tools, ledger writes, and
+orchestrator dispatch/queue logic can still be exercised directly -- see
+`scripts/verify_wiring.py`.
 
 ## Project structure
 
 ```
 homeledger/
   app/
-    __init__.py      # app factory, Flask-Login setup
-    models.py        # Household, User, Category, Transaction, Budget models
-    forms.py         # WTForms forms
-    seed.py          # default category seeding (per household)
-    routes/          # blueprints: auth, dashboard, transactions, categories, budgets, reports
-    templates/        # Jinja2 templates (Bootstrap 5)
-    static/           # CSS
-  tests/              # pytest test suite
-  config.py           # Config, TestConfig, ProductionConfig
-  run.py              # dev entrypoint (Flask dev server)
-  wsgi.py             # production entrypoint (gunicorn)
-  Dockerfile
-  docker-compose.yml
+    config.py           # Settings from env/.env
+    db.py                # SQLAlchemy engine/session/Base
+    models.py            # Home, Equipment, RepairRecord, MaintenanceTask,
+                          # LedgerFlag, AgentLogEntry, EngagementProfile
+    claude_client.py     # Anthropic Messages API wrapper
+    seed.py              # Demo home/equipment + scripted tick-2 world event
+    main.py              # FastAPI app: dashboard + /tick
+    tools/
+      mock_tools.py       # Mocked external integrations
+    agents/
+      base.py             # Tool dataclass, execute_tool, run_agent_loop
+      equipment_agent.py
+      maintenance_agent.py
+      orchestrator.py
+    templates/
+      dashboard.html
+    static/
+      style.css
+  data/                  # SQLite file lives here (gitignored)
+  scripts/
+    verify_wiring.py     # Exercises tool handlers + orchestrator logic
+                          # directly, without a live ANTHROPIC_API_KEY
   requirements.txt
+  .env.example
 ```
