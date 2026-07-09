@@ -133,7 +133,7 @@
               <span><strong>{{ entry.agent_name }}</strong> &middot; {{ entry.entry_type }}</span>
               <span class="text-muted">tick {{ entry.tick }}</span>
             </div>
-            <pre class="agent-entry-content">{{ entry.content | tojson(indent=2) }}</pre>
+            <pre class="agent-entry-content">{{ entry.content | pretty_json }}</pre>
           </div>
           {% else %}
           <p class="text-muted">No agent activity yet. Click "Run Next Tick" to start the demo.</p>

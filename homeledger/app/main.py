@@ -1,3 +1,5 @@
+import json
+
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -11,6 +13,11 @@ from app.seed import inject_tick_world_event, seed
 app = FastAPI(title="HomeLedger")
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
+# Jinja's built-in `tojson` filter HTML/JS-escapes output (e.g. turns "'" into
+# "'") since it's meant for embedding JSON inside <script> tags. The agent
+# feed just displays JSON as readable text in a <pre>, so use plain json.dumps
+# instead -- otherwise every apostrophe in an agent's message shows up as '.
+templates.env.filters["pretty_json"] = lambda value: json.dumps(value, indent=2, ensure_ascii=False)
 
 
 @app.on_event("startup")
