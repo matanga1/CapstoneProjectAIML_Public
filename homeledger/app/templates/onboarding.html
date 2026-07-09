@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HomeLedger — Get Started</title>
+  <link href="/static/style.css" rel="stylesheet">
+</head>
+<body>
+  <nav class="navbar">
+    <span class="navbar-brand">HomeLedger</span>
+    <span class="navbar-text">Getting set up</span>
+  </nav>
+
+  <div class="container chat-container">
+    {% if error %}
+    <div class="alert alert-danger">{{ error }}</div>
+    {% endif %}
+
+    <div class="chat-window" id="chat-window">
+      {% for m in messages %}
+      <div class="chat-bubble chat-bubble-{{ m.role }}">{{ m.text }}</div>
+      {% endfor %}
+    </div>
+
+    <form action="/onboarding/message" method="post" class="chat-form">
+      <input type="text" name="message" placeholder="Type your reply..." autofocus required autocomplete="off">
+      <button type="submit" class="btn btn-primary">Send</button>
+    </form>
+  </div>
+
+  <script>
+    var chatWindow = document.getElementById("chat-window");
+    chatWindow.scrollTop = chatWindow.scrollHeight;
+  </script>
+</body>
+</html>

@@ -37,6 +37,7 @@ class Home(Base):
     address = Column(String(255), nullable=False)
     zip_code = Column(String(10), nullable=False)
     owner_name = Column(String(120), nullable=False)
+    email = Column(String(255), nullable=True)
     current_tick = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -147,3 +148,24 @@ class EngagementProfile(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     home = relationship("Home", back_populates="engagement_profile")
+
+
+class OnboardingSession(Base):
+    """Backs the interactive onboarding chat. Unlike the autonomous agents
+    (which run perceive->plan->act->observe to completion in one call), the
+    onboarding agent pauses after each plain-text reply to wait for the next
+    thing the homeowner types -- so its conversation has to be persisted
+    across HTTP requests instead of living only in memory for one call."""
+
+    __tablename__ = "onboarding_sessions"
+
+    id = Column(Integer, primary_key=True)
+    token = Column(String(64), nullable=False, unique=True)
+    email = Column(String(255), nullable=True)
+    conversation = Column(JSON, nullable=False, default=list)
+    home_id = Column(Integer, ForeignKey("homes.id"), nullable=True)
+    status = Column(String(20), nullable=False, default="in_progress")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    home = relationship("Home")

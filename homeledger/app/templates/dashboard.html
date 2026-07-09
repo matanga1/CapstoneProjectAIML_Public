@@ -39,7 +39,8 @@
             </span>
           </div>
           <div class="text-muted small">
-            {{ e.manufacturer }} {{ e.model }} &middot; category: {{ e.category }}
+            {% set make = [e.manufacturer, e.model] | select | join(' ') %}
+            {% if make %}{{ make }} &middot; {% endif %}category: {{ e.category }}
             {% if e.install_date %} &middot; installed {{ e.install_date.date() }}{% endif %}
             {% if e.expected_lifespan_years %} &middot; expected life {{ e.expected_lifespan_years }}y{% endif %}
           </div>
