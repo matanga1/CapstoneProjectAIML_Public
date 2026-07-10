@@ -1,4 +1,4 @@
-from anthropic import Anthropic
+from anthropic import Anthropic, APIError
 
 from app.config import settings
 
@@ -18,10 +18,16 @@ def get_client() -> Anthropic:
 
 def create_message(system: str, messages: list, tools: list, max_tokens: int = 1500):
     client = get_client()
-    return client.messages.create(
-        model=settings.CLAUDE_MODEL,
-        max_tokens=max_tokens,
-        system=system,
-        messages=messages,
-        tools=tools,
-    )
+    try:
+        return client.messages.create(
+            model=settings.CLAUDE_MODEL,
+            max_tokens=max_tokens,
+            system=system,
+            messages=messages,
+            tools=tools,
+        )
+    except APIError as exc:
+        # Callers only catch RuntimeError so a missing/invalid key, no
+        # credits, a rate limit, etc. all surface as the app's existing
+        # graceful error banner instead of an unhandled 500.
+        raise RuntimeError(f"Claude API call failed: {exc}") from exc
