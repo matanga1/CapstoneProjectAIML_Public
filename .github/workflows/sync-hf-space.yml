@@ -1,0 +1,85 @@
+name: Sync HomeLedger to Hugging Face Space
+
+# Mirrors the homeledger/ directory to a Hugging Face Space on every push to
+# main, so the free demo stays current with what's merged. GitHub remains
+# the actual source of truth -- this just pushes a flattened, single-commit
+# copy of homeledger/ to the Space's own git repo; it never reads from or
+# writes back to the Space.
+#
+# Requires two things configured in this repo's Settings > Secrets and
+# variables > Actions (see homeledger/README.md "Free demo hosting" section
+# for the full runbook):
+#   - Secret HF_TOKEN: a Hugging Face access token with write access
+#   - Variable HF_SPACE: the target Space, e.g. "your-hf-username/homeledger-demo"
+#
+# If either is missing, this workflow no-ops instead of failing the build.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "homeledger/**"
+  workflow_dispatch: {}
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Push homeledger/ to the Hugging Face Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_SPACE: ${{ vars.HF_SPACE }}
+        run: |
+          set -e
+
+          if [ -z "${HF_TOKEN}" ] || [ -z "${HF_SPACE}" ]; then
+            echo "HF_TOKEN secret and/or HF_SPACE variable are not set -- skipping Hugging Face sync."
+            echo "See homeledger/README.md 'Free demo hosting' for setup steps."
+            exit 0
+          fi
+
+          MIRROR_DIR="$(mktemp -d)"
+          cp -r homeledger/. "${MIRROR_DIR}/"
+          rm -rf "${MIRROR_DIR}/venv" "${MIRROR_DIR}/data" "${MIRROR_DIR}/.pytest_cache"
+          find "${MIRROR_DIR}" -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+
+          # The Space needs its own README with HF's YAML frontmatter; the
+          # project's real README isn't meant for that, so this is
+          # generated fresh here rather than committed to the main repo.
+          # (Built line-by-line with printf rather than a heredoc, since a
+          # heredoc nested inside this indented YAML block would either fail
+          # to find its terminator or bake stray leading whitespace into
+          # every line -- corrupting the indentation-sensitive YAML front matter.)
+          REPO_URL="https://github.com/${{ github.repository }}"
+          {
+            printf '%s\n' "---"
+            printf '%s\n' "title: HomeLedger Demo"
+            printf '%s\n' "emoji: 🏠"
+            printf '%s\n' "colorFrom: blue"
+            printf '%s\n' "colorTo: indigo"
+            printf '%s\n' "sdk: docker"
+            printf '%s\n' "app_port: 7860"
+            printf '%s\n' "pinned: false"
+            printf '%s\n' "---"
+            printf '\n'
+            printf '%s\n' "# HomeLedger (demo)"
+            printf '\n'
+            printf '%s\n' "Agentic home-management platform prototype. Source of truth:"
+            printf '%s\n' "${REPO_URL} (see the \`homeledger/\` directory for the full README)."
+            printf '\n'
+            printf '%s\n' "Set \`ANTHROPIC_API_KEY\` and \`SECRET_KEY\` as Space secrets"
+            printf '%s\n' "(Settings -> Variables and secrets) for the agents to actually run."
+            printf '%s\n' "Storage is ephemeral on the free tier -- data resets on restart/rebuild."
+          } > "${MIRROR_DIR}/README.md"
+
+          cd "${MIRROR_DIR}"
+          git init -q
+          git checkout -q -b main
+          git config user.email "actions@github.com"
+          git config user.name "GitHub Actions"
+          git add -A
+          git commit -q -m "Sync from ${{ github.repository }}@${{ github.sha }}"
+          git remote add space "https://user:${HF_TOKEN}@huggingface.co/spaces/${HF_SPACE}"
+          git push -f space main

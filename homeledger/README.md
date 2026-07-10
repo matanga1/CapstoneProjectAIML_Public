@@ -122,6 +122,77 @@ tools, ledger writes, onboarding flow, and orchestrator dispatch/queue
 logic can all still be exercised directly without a key -- see
 `scripts/verify_wiring.py`.
 
+## Free demo hosting (Hugging Face Spaces)
+
+A GitHub Action (`.github/workflows/sync-hf-space.yml`) mirrors the
+`homeledger/` directory to a free Hugging Face Space on every push to
+`main`. **GitHub stays the source of truth** -- the Space is just a deploy
+target the workflow pushes a flattened, single-commit copy to; nothing
+about the repo's structure or history changes, and this is easy to drop
+later if you outgrow the free tier and move to something more scalable
+(Render, Fly, a real cloud host, etc.) using this same GitHub repo.
+
+### One-time setup
+
+1. **Create the Space.** On huggingface.co: New Space -> pick an owner/name
+   (e.g. `your-username/homeledger-demo`) -> SDK: **Docker** -> Visibility:
+   your choice -> Create Space. Don't worry about what it contains yet --
+   the first sync will populate it.
+2. **Create an access token.** huggingface.co -> your profile -> Access
+   Tokens -> New token -> type **Write** -> copy it (you won't see it
+   again).
+3. **Add two things to this GitHub repo's Settings -> Secrets and
+   variables -> Actions:**
+   - A **secret** named `HF_TOKEN` with the token from step 2.
+   - A **variable** named `HF_SPACE` with the value `your-username/homeledger-demo`
+     (whatever you named the Space in step 1).
+4. **Add the app's own secrets to the Space itself** (not GitHub): on the
+   Space's page -> Settings -> Variables and secrets -> add secrets
+   `ANTHROPIC_API_KEY` and `SECRET_KEY`. These are what the running app
+   reads at request time; without `ANTHROPIC_API_KEY` the demo still loads
+   but onboarding/ticks show a graceful error instead of reasoning for
+   real (same behavior as running it locally with no key).
+5. **Trigger the first sync**: push anything touching `homeledger/**` to
+   `main` (merging a PR does this), or run the workflow manually from the
+   GitHub Actions tab (`Sync HomeLedger to Hugging Face Space` -> Run
+   workflow). The Space will show a build log and go live at
+   `https://huggingface.co/spaces/your-username/homeledger-demo` once the
+   Docker image finishes building.
+
+If `HF_TOKEN` or `HF_SPACE` aren't set, the workflow just skips the sync
+step instead of failing the build -- it's safe to leave this unconfigured
+until you actually want a demo link.
+
+### What resets vs. what doesn't
+
+The free tier's storage is ephemeral -- the SQLite file resets whenever
+the Space restarts or rebuilds (e.g. every sync). That's generally fine
+for a demo (everyone gets a fresh onboarding flow) but don't rely on it
+for anything you want to keep.
+
+### Deleting everything from Hugging Face (e.g. to migrate elsewhere)
+
+Your GitHub repo is untouched by any of this -- deleting the Hugging Face
+side is purely cleanup on their platform, not a migration of your actual
+code:
+
+1. **Delete the Space**: on the Space's page -> Settings -> scroll to
+   "Delete this Space" -> type the Space name to confirm. This removes
+   the Space, its build history, and its own git repo on Hugging Face.
+2. **Revoke the access token**: huggingface.co -> your profile -> Access
+   Tokens -> find the token from setup step 2 -> revoke/delete it.
+3. **(Optional) Delete your Hugging Face account**, only if you created
+   it solely for this and don't want it around: Settings -> Delete
+   Account. Skip this if you might use Hugging Face for anything else.
+4. **Clean up the GitHub side** (optional, no cost either way, just
+   tidiness): remove the `HF_TOKEN` secret and `HF_SPACE` variable from
+   this repo's Settings -> Secrets and variables -> Actions, and either
+   delete `.github/workflows/sync-hf-space.yml` or leave it in place
+   disabled (it no-ops automatically without those two values).
+
+Then point whatever new host you're migrating to at this same GitHub
+repo -- nothing about the app itself needs to change for that.
+
 ## Project structure
 
 ```
@@ -157,4 +228,6 @@ homeledger/
                           # directly, without a live ANTHROPIC_API_KEY
   requirements.txt
   .env.example
+  Dockerfile             # For Hugging Face Spaces (Docker SDK) / any
+                          # standalone Docker host
 ```
