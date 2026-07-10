@@ -122,7 +122,49 @@ tools, ledger writes, onboarding flow, and orchestrator dispatch/queue
 logic can all still be exercised directly without a key -- see
 `scripts/verify_wiring.py`.
 
-## Free demo hosting (Hugging Face Spaces)
+## Free demo hosting
+
+**Recommended: Render**, below. Hugging Face Spaces was the original plan
+here, but as of this writing Hugging Face now marks the Docker SDK as
+**Paid** for new accounts -- that changed after this project's Docker
+Space setup was first documented, so if you're just getting a demo up,
+skip straight to Render. The Hugging Face instructions are kept further
+down in case that policy changes back or you have an older account that's
+still grandfathered into free Docker Spaces.
+
+### Render (recommended)
+
+`render.yaml` at the repo root is a Render Blueprint: Render reads it
+automatically and pre-fills the service config below, deploying straight
+from this GitHub repo's `homeledger/` subdirectory on every push to
+`main` -- no separate mirror step, no Dockerfile required.
+
+1. Go to https://dashboard.render.com and sign up (no credit card
+   required for the free tier).
+2. **New +** -> **Blueprint** -> connect this GitHub repo (Render will
+   ask for repo access the first time). Render detects `render.yaml`
+   automatically and shows the `homeledger-demo` service it defines.
+3. Click through to create it. Render will prompt for the two secrets
+   marked `sync: false` in `render.yaml`:
+   - `ANTHROPIC_API_KEY`
+   - `SECRET_KEY` (any random string -- signs the session cookie)
+4. Deploy. First build takes a few minutes; after that, Render watches
+   `main` and redeploys automatically on every push touching
+   `homeledger/**`.
+5. Your demo link is `https://homeledger-demo.onrender.com` (or whatever
+   Render assigns/you customize).
+
+Free-tier tradeoffs: the service spins down after 15 minutes of
+inactivity (first request after that takes ~30-60s to wake back up), and
+storage is ephemeral -- the SQLite file resets on redeploy/restart, same
+as the Hugging Face path below.
+
+**To delete everything from Render later** (e.g. migrating to a more
+scalable host): Render dashboard -> the service -> Settings -> scroll to
+"Delete Web Service". That's it -- your GitHub repo is completely
+untouched, since Render only ever reads from it.
+
+### Hugging Face Spaces (alternate, may require a paid plan)
 
 A GitHub Action (`.github/workflows/sync-hf-space.yml`) mirrors the
 `homeledger/` directory to a free Hugging Face Space on every push to

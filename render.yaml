@@ -1,0 +1,21 @@
+# Render Blueprint for the HomeLedger demo (homeledger/). Render reads this
+# automatically when you create a "New Blueprint" pointed at this repo, and
+# pre-fills the service config below -- no Dockerfile needed, no separate
+# mirror/sync step like the Hugging Face path required. GitHub stays the
+# only source of truth: Render deploys straight from this repo on every
+# push to main.
+services:
+  - type: web
+    name: homeledger-demo
+    runtime: python
+    plan: free
+    rootDir: homeledger
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: DATABASE_URL
+        value: sqlite:///./data/homeledger.db
