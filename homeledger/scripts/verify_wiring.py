@@ -19,7 +19,7 @@ DB_FILE = "./data/verify_wiring_tmp.db"
 if os.path.exists(DB_FILE):
     os.remove(DB_FILE)
 
-from app.agents import equipment_agent, maintenance_agent, orchestrator  # noqa: E402
+from app.agents import equipment_agent, maintenance_agent, onboarding_agent, orchestrator  # noqa: E402
 from app.agents.base import execute_tool  # noqa: E402
 from app.db import SessionLocal, init_db  # noqa: E402
 from app.models import (  # noqa: E402
@@ -30,6 +30,7 @@ from app.models import (  # noqa: E402
     Home,
     LedgerFlag,
     MaintenanceTask,
+    OnboardingSession,
 )
 from app.seed import inject_tick_world_event, seed  # noqa: E402
 
@@ -55,6 +56,81 @@ def main():
     equipment = db.query(Equipment).filter_by(home_id=home.id).first()
     check("seed created the water heater", equipment is not None and equipment.manufacturer == "Rheem")
     check("seed equipment starts at 'reported' confidence", equipment.confidence.value == "reported")
+
+    # --- onboarding agent: exercised directly, against a second, independent home ---
+    onboarding_session = OnboardingSession(token="verify-wiring-token", conversation=[])
+    db.add(onboarding_session)
+    db.commit()
+    db.refresh(onboarding_session)
+
+    o_agent_tools = {t.name: t for t in onboarding_agent.build_tools(db, onboarding_session)}
+
+    premature_result = execute_tool(
+        o_agent_tools["add_equipment"],
+        db,
+        None,
+        {"name": "Furnace", "category": "hvac"},
+    )
+    check(
+        "onboarding add_equipment refuses to run before create_home",
+        premature_result.get("error", "").startswith("No home exists yet"),
+    )
+
+    create_home_result = execute_tool(
+        o_agent_tools["create_home"],
+        db,
+        None,
+        {
+            "address": "9 Test Lane, Verifyville, TS",
+            "zip_code": "00000",
+            "owner_name": "Verify Wiring",
+            "email": "verify@example.com",
+        },
+    )
+    check("onboarding create_home wrote a Home row", create_home_result.get("status") == "created")
+    db.refresh(onboarding_session)
+    check("onboarding create_home linked the new home to the session", onboarding_session.home_id is not None)
+
+    duplicate_home_result = execute_tool(
+        o_agent_tools["create_home"],
+        db,
+        None,
+        {"address": "Somewhere Else", "zip_code": "11111", "owner_name": "Someone Else", "email": "x@example.com"},
+    )
+    check(
+        "onboarding create_home refuses a second home for the same session",
+        "error" in duplicate_home_result,
+    )
+
+    add_equipment_result = execute_tool(
+        o_agent_tools["add_equipment"],
+        db,
+        None,
+        {"name": "Furnace", "category": "hvac", "manufacturer": "Carrier", "confidence": "reported"},
+    )
+    check("onboarding add_equipment wrote an Equipment row", add_equipment_result.get("status") == "added")
+    onboarding_equipment = db.get(Equipment, add_equipment_result["equipment_id"])
+    check(
+        "onboarding equipment is tied to the session's home and defaults to 'reported' confidence",
+        onboarding_equipment is not None
+        and onboarding_equipment.home_id == onboarding_session.home_id
+        and onboarding_equipment.confidence.value == "reported",
+    )
+
+    finish_result = execute_tool(o_agent_tools["finish_onboarding"], db, None, {})
+    check("onboarding finish_onboarding marked the session completed", finish_result.get("status") == "completed")
+    db.refresh(onboarding_session)
+    check("onboarding session status is 'completed' in the database", onboarding_session.status == "completed")
+
+    onboarded_home = db.get(Home, onboarding_session.home_id)
+    check(
+        "the home created via onboarding is a real, independent Home row, distinct from the seeded demo home",
+        onboarded_home is not None
+        and onboarded_home.email == "verify@example.com"
+        and onboarded_home.id != home.id,
+    )
+
+    # --- everything below uses the seeded demo home, untouched by onboarding ---
 
     # --- tick 1: equipment agent tools, exercised directly ---
     tick = 1

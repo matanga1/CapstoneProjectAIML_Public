@@ -1,0 +1,188 @@
+import json
+from datetime import datetime
+from typing import Optional
+
+from sqlalchemy.orm import Session
+
+from app.agents.base import Tool, execute_tool
+from app.claude_client import create_message
+from app.config import settings
+from app.models import ConfidenceLevel, Equipment, Home, OnboardingSession
+
+AGENT_NAME = "onboarding_agent"
+
+SYSTEM_PROMPT = """You are the Onboarding concierge for HomeLedger, a home-management platform.
+
+Your job is to have a short, warm conversation with a new homeowner to get their home set up. You
+need, in order:
+
+1. Their home's street address, zip code, their name, and an email address to reach them at. As
+   soon as you have all four, call create_home -- don't wait for equipment info to do this.
+2. Ask about a few major pieces of equipment one or two at a time (water heater, HVAC/furnace, roof
+   age, etc.) -- don't interrogate them with a long checklist at once. For each piece of equipment
+   they describe, call add_equipment. Everything a homeowner tells you in this chat is self-reported,
+   not professionally verified, so always record it with confidence="reported" unless they
+   explicitly say a professional recently inspected or serviced it.
+3. Once you've covered the basics (or the homeowner says they're done / want to finish later), call
+   finish_onboarding and give a brief, warm closing message telling them their dashboard is ready.
+
+Keep messages short and conversational -- this is a chat, not a form. Ask one thing at a time. This
+conversation opens with a placeholder first user turn; ignore its literal content and instead open
+by warmly introducing HomeLedger in a sentence or two and asking for their address to get started."""
+
+KICKOFF_MESSAGE = "(new onboarding session started)"
+
+
+def build_tools(db: Session, onboarding_session: OnboardingSession) -> list[Tool]:
+    def create_home_handler(db, home_id, address: str, zip_code: str, owner_name: str, email: str) -> dict:
+        if onboarding_session.home_id is not None:
+            return {"error": "A home already exists for this session."}
+        home = Home(address=address, zip_code=zip_code, owner_name=owner_name, email=email)
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+        onboarding_session.home_id = home.id
+        onboarding_session.email = email
+        db.add(onboarding_session)
+        db.commit()
+        return {"home_id": home.id, "status": "created"}
+
+    def add_equipment_handler(
+        db,
+        home_id,
+        name: str,
+        category: str,
+        manufacturer: Optional[str] = None,
+        model: Optional[str] = None,
+        install_date: Optional[str] = None,
+        expected_lifespan_years: Optional[int] = None,
+        confidence: str = "reported",
+        notes: Optional[str] = None,
+    ) -> dict:
+        if onboarding_session.home_id is None:
+            return {"error": "No home exists yet for this session -- call create_home first."}
+        equipment = Equipment(
+            home_id=onboarding_session.home_id,
+            name=name,
+            category=category,
+            manufacturer=manufacturer,
+            model=model,
+            install_date=datetime.fromisoformat(install_date) if install_date else None,
+            expected_lifespan_years=expected_lifespan_years,
+            confidence=ConfidenceLevel(confidence),
+            notes=notes,
+        )
+        db.add(equipment)
+        db.commit()
+        db.refresh(equipment)
+        return {"equipment_id": equipment.id, "status": "added"}
+
+    def finish_onboarding_handler(db, home_id, closing_note: Optional[str] = None) -> dict:
+        if onboarding_session.home_id is None:
+            return {"error": "No home exists yet for this session -- call create_home first."}
+        onboarding_session.status = "completed"
+        db.add(onboarding_session)
+        db.commit()
+        return {"status": "completed"}
+
+    return [
+        Tool(
+            name="create_home",
+            description="Create the homeowner's home record once you have their address, zip code, name, and email.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "address": {"type": "string"},
+                    "zip_code": {"type": "string"},
+                    "owner_name": {"type": "string"},
+                    "email": {"type": "string"},
+                },
+                "required": ["address", "zip_code", "owner_name", "email"],
+            },
+            handler=create_home_handler,
+        ),
+        Tool(
+            name="add_equipment",
+            description="Record a piece of equipment the homeowner described.",
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Short label, e.g. 'Basement Water Heater'."},
+                    "category": {"type": "string", "description": "e.g. water_heater, hvac, roof."},
+                    "manufacturer": {"type": "string"},
+                    "model": {"type": "string"},
+                    "install_date": {"type": "string", "description": "ISO date if known, otherwise omit."},
+                    "expected_lifespan_years": {"type": "integer"},
+                    "confidence": {
+                        "type": "string",
+                        "enum": ["verified", "reported"],
+                        "description": "Almost always 'reported' -- self-submitted by the homeowner in this chat.",
+                    },
+                    "notes": {"type": "string"},
+                },
+                "required": ["name", "category"],
+            },
+            handler=add_equipment_handler,
+        ),
+        Tool(
+            name="finish_onboarding",
+            description="Mark onboarding complete once the basics are captured or the homeowner wants to stop.",
+            input_schema={
+                "type": "object",
+                "properties": {"closing_note": {"type": "string"}},
+            },
+            handler=finish_onboarding_handler,
+        ),
+    ]
+
+
+def run_turn(db: Session, onboarding_session: OnboardingSession, user_message: Optional[str]) -> str:
+    """Advances the onboarding conversation by one homeowner turn.
+
+    Unlike run_agent_loop (which perceives, plans, acts, and observes to
+    completion in a single autonomous call), this pauses and returns as soon
+    as the agent has something to say to a human, and persists the full
+    message history on OnboardingSession.conversation so the next HTTP
+    request can resume exactly where this one left off.
+    """
+    messages = list(onboarding_session.conversation or [])
+
+    if not messages:
+        messages.append({"role": "user", "content": KICKOFF_MESSAGE})
+    elif user_message is not None:
+        messages.append({"role": "user", "content": user_message})
+
+    tools = build_tools(db, onboarding_session)
+    tools_by_name = {t.name: t for t in tools}
+    tool_schemas = [t.to_schema() for t in tools]
+
+    final_text = "Sorry, I'm having trouble keeping up -- could you try rephrasing that?"
+    for _ in range(settings.MAX_AGENT_ITERATIONS):
+        response = create_message(system=SYSTEM_PROMPT, messages=messages, tools=tool_schemas)
+        content_blocks = [block.model_dump() for block in response.content]
+        messages.append({"role": "assistant", "content": content_blocks})
+
+        if response.stop_reason != "tool_use":
+            final_text = "".join(b.get("text", "") for b in content_blocks if b.get("type") == "text")
+            break
+
+        tool_results = []
+        for block in response.content:
+            if block.type != "tool_use":
+                continue
+            tool = tools_by_name.get(block.name)
+            if tool is None:
+                result = {"error": f"unknown tool {block.name}"}
+            else:
+                result = execute_tool(tool, db, onboarding_session.home_id, block.input)
+            tool_results.append(
+                {"type": "tool_result", "tool_use_id": block.id, "content": json.dumps(result, default=str)}
+            )
+        messages.append({"role": "user", "content": tool_results})
+    # If the loop exhausts MAX_AGENT_ITERATIONS without a plain-text reply,
+    # final_text keeps its fallback value set above.
+
+    onboarding_session.conversation = messages
+    db.add(onboarding_session)
+    db.commit()
+    return final_text

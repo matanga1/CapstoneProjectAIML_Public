@@ -1,16 +1,29 @@
 import json
+import secrets
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Form, Request
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.middleware.sessions import SessionMiddleware
 
-from app.agents import equipment_agent, maintenance_agent, orchestrator
+from app.agents import equipment_agent, maintenance_agent, onboarding_agent, orchestrator
+from app.config import settings
 from app.db import SessionLocal, init_db
-from app.models import AgentLogEntry, EngagementProfile, Equipment, Home, LedgerFlag, MaintenanceTask, RepairRecord
-from app.seed import inject_tick_world_event, seed
+from app.models import (
+    AgentLogEntry,
+    EngagementProfile,
+    Equipment,
+    Home,
+    LedgerFlag,
+    MaintenanceTask,
+    OnboardingSession,
+    RepairRecord,
+)
+from app.seed import inject_tick_world_event
 
 app = FastAPI(title="HomeLedger")
+app.add_middleware(SessionMiddleware, secret_key=settings.SECRET_KEY)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 # Jinja's built-in `tojson` filter HTML/JS-escapes output (e.g. turns "'" into
@@ -20,17 +33,43 @@ templates = Jinja2Templates(directory="app/templates")
 templates.env.filters["pretty_json"] = lambda value: json.dumps(value, indent=2, ensure_ascii=False)
 
 
+def _visible_messages(conversation: list) -> list[dict]:
+    """Reduces the raw stored conversation (which includes the synthetic
+    kickoff turn and tool_use/tool_result blocks) down to the human-readable
+    exchange the chat UI should actually show."""
+    visible = []
+    for msg in conversation or []:
+        role = msg.get("role")
+        content = msg.get("content")
+        if role == "user" and isinstance(content, str):
+            if content == onboarding_agent.KICKOFF_MESSAGE:
+                continue
+            visible.append({"role": "user", "text": content})
+        elif role == "assistant" and isinstance(content, list):
+            text = "".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+            if text:
+                visible.append({"role": "assistant", "text": text})
+    return visible
+
+
 @app.on_event("startup")
 def on_startup() -> None:
     init_db()
-    seed()
 
 
 @app.get("/")
 def dashboard(request: Request):
+    home_id = request.session.get("home_id")
+    if not home_id:
+        return RedirectResponse("/onboarding", status_code=303)
+
     db = SessionLocal()
     try:
-        home = db.query(Home).first()
+        home = db.get(Home, home_id)
+        if home is None:
+            request.session.pop("home_id", None)
+            return RedirectResponse("/onboarding", status_code=303)
+
         equipment = db.query(Equipment).filter_by(home_id=home.id).all()
         flags = db.query(LedgerFlag).filter_by(home_id=home.id).order_by(LedgerFlag.created_at.desc()).all()
         tasks = (
@@ -67,10 +106,18 @@ def dashboard(request: Request):
 
 
 @app.post("/tick")
-def run_tick():
+def run_tick(request: Request):
+    home_id = request.session.get("home_id")
+    if not home_id:
+        return RedirectResponse("/onboarding", status_code=303)
+
     db = SessionLocal()
     try:
-        home = db.query(Home).first()
+        home = db.get(Home, home_id)
+        if home is None:
+            request.session.pop("home_id", None)
+            return RedirectResponse("/onboarding", status_code=303)
+
         home.current_tick += 1
         tick = home.current_tick
         db.add(home)
@@ -87,5 +134,75 @@ def run_tick():
             return RedirectResponse(f"/?error={exc}", status_code=303)
 
         return RedirectResponse("/", status_code=303)
+    finally:
+        db.close()
+
+
+@app.get("/onboarding")
+def onboarding_start(request: Request):
+    if request.session.get("home_id"):
+        return RedirectResponse("/", status_code=303)
+
+    db = SessionLocal()
+    try:
+        token = request.session.get("onboarding_token")
+        onboarding_session = db.query(OnboardingSession).filter_by(token=token).first() if token else None
+
+        if onboarding_session is None:
+            token = secrets.token_hex(16)
+            onboarding_session = OnboardingSession(token=token, conversation=[])
+            db.add(onboarding_session)
+            db.commit()
+            db.refresh(onboarding_session)
+            request.session["onboarding_token"] = token
+
+        error = None
+        if not onboarding_session.conversation:
+            # No opening message yet -- kick the conversation off. If this
+            # fails (e.g. no ANTHROPIC_API_KEY), leave the session as-is so
+            # reloading the page retries the kickoff instead of crashing.
+            try:
+                onboarding_agent.run_turn(db, onboarding_session, None)
+                db.refresh(onboarding_session)
+            except RuntimeError as exc:
+                error = str(exc)
+
+        return templates.TemplateResponse(
+            "onboarding.html",
+            {
+                "request": request,
+                "messages": _visible_messages(onboarding_session.conversation),
+                "error": error or request.query_params.get("error"),
+            },
+        )
+    finally:
+        db.close()
+
+
+@app.post("/onboarding/message")
+def onboarding_message(request: Request, message: str = Form(...)):
+    token = request.session.get("onboarding_token")
+    if not token:
+        return RedirectResponse("/onboarding", status_code=303)
+
+    db = SessionLocal()
+    try:
+        onboarding_session = db.query(OnboardingSession).filter_by(token=token).first()
+        if onboarding_session is None:
+            request.session.pop("onboarding_token", None)
+            return RedirectResponse("/onboarding", status_code=303)
+
+        try:
+            onboarding_agent.run_turn(db, onboarding_session, message)
+        except RuntimeError as exc:
+            return RedirectResponse(f"/onboarding?error={exc}", status_code=303)
+
+        db.refresh(onboarding_session)
+        if onboarding_session.home_id is not None:
+            request.session["home_id"] = onboarding_session.home_id
+            request.session.pop("onboarding_token", None)
+            return RedirectResponse("/", status_code=303)
+
+        return RedirectResponse("/onboarding", status_code=303)
     finally:
         db.close()
