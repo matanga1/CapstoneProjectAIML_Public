@@ -7,7 +7,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
-from app.agents import equipment_agent, maintenance_agent, onboarding_agent, orchestrator
+from app.agents import coverage_agent, equipment_agent, maintenance_agent, onboarding_agent, orchestrator
 from app.config import settings
 from app.db import SessionLocal, init_db
 from app.models import (
@@ -15,6 +15,7 @@ from app.models import (
     EngagementProfile,
     Equipment,
     Home,
+    InsurancePolicy,
     LedgerFlag,
     MaintenanceTask,
     OnboardingSession,
@@ -83,6 +84,7 @@ def dashboard(request: Request):
             .all()
         )
         engagement_profile = db.query(EngagementProfile).filter_by(home_id=home.id).first()
+        insurance_policy = db.query(InsurancePolicy).filter_by(home_id=home.id).first()
         agent_log = (
             db.query(AgentLogEntry).filter_by(home_id=home.id).order_by(AgentLogEntry.created_at.desc()).limit(150).all()
         )
@@ -97,6 +99,7 @@ def dashboard(request: Request):
                 "tasks": tasks,
                 "repair_records": repair_records,
                 "engagement_profile": engagement_profile,
+                "insurance_policy": insurance_policy,
                 "agent_log": agent_log,
                 "error": request.query_params.get("error"),
             },
@@ -129,6 +132,7 @@ def run_tick(request: Request):
         try:
             equipment_agent.run(db, home, tick)
             maintenance_agent.run(db, home, tick)
+            coverage_agent.run(db, home, tick)
             orchestrator.run(db, home, tick)
         except RuntimeError as exc:
             return RedirectResponse(f"/?error={exc}", status_code=303)

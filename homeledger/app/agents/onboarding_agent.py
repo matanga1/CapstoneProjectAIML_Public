@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session
 from app.agents.base import Tool, execute_tool
 from app.claude_client import create_message
 from app.config import settings
-from app.models import ConfidenceLevel, Equipment, Home, OnboardingSession
+from app.models import ConfidenceLevel, Equipment, Home, InsurancePolicy, OnboardingSession
+from app.tools import mock_tools
 
 AGENT_NAME = "onboarding_agent"
 
@@ -23,7 +24,9 @@ need, in order:
    they describe, call add_equipment. Everything a homeowner tells you in this chat is self-reported,
    not professionally verified, so always record it with confidence="reported" unless they
    explicitly say a professional recently inspected or serviced it.
-3. Once you've covered the basics (or the homeowner says they're done / want to finish later), call
+3. Ask if they have their homeowner's insurance policy number handy so you can link it -- if they
+   do, call link_policy. This is optional; if they don't have it on hand, don't push, just move on.
+4. Once you've covered the basics (or the homeowner says they're done / want to finish later), call
    finish_onboarding and give a brief, warm closing message telling them their dashboard is ready.
 
 Keep messages short and conversational -- this is a chat, not a form. Ask one thing at a time. This
@@ -77,6 +80,35 @@ def build_tools(db: Session, onboarding_session: OnboardingSession) -> list[Tool
         db.refresh(equipment)
         return {"equipment_id": equipment.id, "status": "added"}
 
+    def link_policy_handler(db, home_id, policy_number: str) -> dict:
+        if onboarding_session.home_id is None:
+            return {"error": "No home exists yet for this session -- call create_home first."}
+        existing = db.query(InsurancePolicy).filter_by(home_id=onboarding_session.home_id).first()
+        if existing is not None:
+            return {"error": "A policy is already linked for this home."}
+        home = db.get(Home, onboarding_session.home_id)
+        details = mock_tools.get_policy_details(policy_number, zip_code=home.zip_code)
+        policy = InsurancePolicy(
+            home_id=onboarding_session.home_id,
+            carrier=details["carrier"],
+            policy_number=details["policy_number"],
+            dwelling_coverage=details["dwelling_coverage"],
+            personal_property_coverage=details["personal_property_coverage"],
+            liability_coverage=details["liability_coverage"],
+            deductible=details["deductible"],
+            riders=details["riders"],
+            premium_annual=details["premium_annual"],
+        )
+        db.add(policy)
+        db.commit()
+        db.refresh(policy)
+        return {
+            "policy_id": policy.id,
+            "carrier": policy.carrier,
+            "dwelling_coverage": policy.dwelling_coverage,
+            "status": "linked",
+        }
+
     def finish_onboarding_handler(db, home_id, closing_note: Optional[str] = None) -> dict:
         if onboarding_session.home_id is None:
             return {"error": "No home exists yet for this session -- call create_home first."}
@@ -123,6 +155,16 @@ def build_tools(db: Session, onboarding_session: OnboardingSession) -> list[Tool
                 "required": ["name", "category"],
             },
             handler=add_equipment_handler,
+        ),
+        Tool(
+            name="link_policy",
+            description="Look up and link the homeowner's insurance policy once you have their policy number.",
+            input_schema={
+                "type": "object",
+                "properties": {"policy_number": {"type": "string"}},
+                "required": ["policy_number"],
+            },
+            handler=link_policy_handler,
         ),
         Tool(
             name="finish_onboarding",

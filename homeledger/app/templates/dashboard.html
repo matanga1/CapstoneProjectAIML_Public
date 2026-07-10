@@ -52,6 +52,32 @@
         <p class="text-muted">No equipment on record.</p>
         {% endfor %}
 
+        <h2>Insurance Policy</h2>
+        {% if insurance_policy %}
+        <div class="card">
+          <div class="card-header">
+            <h3>{{ insurance_policy.carrier }}</h3>
+            <span class="text-muted small">#{{ insurance_policy.policy_number }}</span>
+          </div>
+          <div class="small">
+            <div>Dwelling coverage: <strong>${{ "{:,.0f}".format(insurance_policy.dwelling_coverage) }}</strong></div>
+            {% if insurance_policy.personal_property_coverage %}
+            <div>Personal property: <strong>${{ "{:,.0f}".format(insurance_policy.personal_property_coverage) }}</strong></div>
+            {% endif %}
+            {% if insurance_policy.liability_coverage %}
+            <div>Liability: <strong>${{ "{:,.0f}".format(insurance_policy.liability_coverage) }}</strong></div>
+            {% endif %}
+            <div>Deductible: <strong>${{ "{:,.0f}".format(insurance_policy.deductible) }}</strong></div>
+            <div>Riders: <strong>{{ insurance_policy.riders | join(', ') if insurance_policy.riders else "none on file" }}</strong></div>
+            {% if insurance_policy.premium_annual %}
+            <div class="text-muted mt-2">${{ "{:,.0f}".format(insurance_policy.premium_annual) }}/year</div>
+            {% endif %}
+          </div>
+        </div>
+        {% else %}
+        <p class="text-muted">No insurance policy on file yet.</p>
+        {% endif %}
+
         <h2>Ledger Flags</h2>
         {% if flags %}
         <table>

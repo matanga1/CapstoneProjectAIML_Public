@@ -3,7 +3,8 @@ Mocked external integrations.
 
 These stand in for real third-party services HomeLedger would call in
 production: a contractor marketplace API, an equipment spec database, a
-weather API, and a climate-zone lookup. Every function here returns
+weather API, a climate-zone lookup, the licensing insurer's own policy
+system, and a replacement-cost estimator. Every function here returns
 realistic canned/randomized data instead of making a live network call, so
 agent reasoning built around them can be exercised without any external
 dependency. Swap these out for real API clients later without touching the
@@ -85,3 +86,42 @@ CLIMATE_ZONES = {
 def get_climate_zone(zip_code: str) -> dict:
     """MOCKED: climate_db.zone -- no live API call."""
     return dict(CLIMATE_ZONES.get(zip_code, CLIMATE_ZONES["default"]))
+
+
+INSURANCE_CARRIERS = ["Meridian Mutual", "Beacon Hill Insurance", "Cascade Home & Casualty"]
+POSSIBLE_RIDERS = ["water_backup", "equipment_breakdown", "extended_replacement_cost", "service_line"]
+
+
+def get_policy_details(policy_number: str, zip_code: str = "00000") -> dict:
+    """MOCKED: insurer_system.get_policy -- no live API call.
+
+    Stands in for the licensing insurer's own policy system. In production
+    this is the realistic source of policy data (the insurer already has
+    it), not something a homeowner types in by hand.
+    """
+    dwelling_coverage = float(random.randint(220, 380) * 1000)
+    riders = [r for r in POSSIBLE_RIDERS if random.random() < 0.4]
+    return {
+        "policy_number": policy_number,
+        "carrier": random.choice(INSURANCE_CARRIERS),
+        "dwelling_coverage": dwelling_coverage,
+        "personal_property_coverage": round(dwelling_coverage * 0.6, 2),
+        "liability_coverage": float(random.choice([100000, 300000, 500000])),
+        "deductible": float(random.choice([500, 1000, 2500])),
+        "riders": riders,
+        "premium_annual": float(random.randint(900, 2800)),
+    }
+
+
+def get_rebuild_cost_estimate(zip_code: str) -> dict:
+    """MOCKED: replacement_cost_estimator.estimate -- no live API call.
+
+    Stands in for a real dwelling replacement-cost estimator (e.g. the kind
+    carriers already use to set/validate dwelling coverage limits).
+    """
+    estimated_rebuild_cost = float(random.randint(260, 420) * 1000)
+    return {
+        "zip_code": zip_code,
+        "estimated_rebuild_cost": estimated_rebuild_cost,
+        "source": "MOCKED replacement-cost estimator",
+    }
