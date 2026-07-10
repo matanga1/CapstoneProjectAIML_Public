@@ -48,6 +48,9 @@ class Home(Base):
     engagement_profile = relationship(
         "EngagementProfile", back_populates="home", uselist=False, cascade="all, delete-orphan"
     )
+    insurance_policy = relationship(
+        "InsurancePolicy", back_populates="home", uselist=False, cascade="all, delete-orphan"
+    )
 
 
 class Equipment(Base):
@@ -169,3 +172,29 @@ class OnboardingSession(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     home = relationship("Home")
+
+
+class InsurancePolicy(Base):
+    """The home's actual homeowner's insurance policy. In a real deployment
+    this would come from the licensing insurer's own system, not be typed
+    in by hand -- see mock_tools.get_policy_details, which onboarding's
+    link_policy tool stands in for that lookup."""
+
+    __tablename__ = "insurance_policies"
+
+    id = Column(Integer, primary_key=True)
+    home_id = Column(Integer, ForeignKey("homes.id"), nullable=False, unique=True)
+    carrier = Column(String(120), nullable=False)
+    policy_number = Column(String(60), nullable=False)
+    dwelling_coverage = Column(Float, nullable=False)
+    personal_property_coverage = Column(Float, nullable=True)
+    liability_coverage = Column(Float, nullable=True)
+    deductible = Column(Float, nullable=False)
+    riders = Column(JSON, nullable=False, default=list)
+    premium_annual = Column(Float, nullable=True)
+    effective_date = Column(DateTime, nullable=True)
+    renewal_date = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    home = relationship("Home", back_populates="insurance_policy")

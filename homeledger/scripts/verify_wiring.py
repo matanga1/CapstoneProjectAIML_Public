@@ -19,7 +19,7 @@ DB_FILE = "./data/verify_wiring_tmp.db"
 if os.path.exists(DB_FILE):
     os.remove(DB_FILE)
 
-from app.agents import equipment_agent, maintenance_agent, onboarding_agent, orchestrator  # noqa: E402
+from app.agents import coverage_agent, equipment_agent, maintenance_agent, onboarding_agent, orchestrator  # noqa: E402
 from app.agents.base import execute_tool  # noqa: E402
 from app.db import SessionLocal, init_db  # noqa: E402
 from app.models import (  # noqa: E402
@@ -28,6 +28,7 @@ from app.models import (  # noqa: E402
     Equipment,
     FlagStatus,
     Home,
+    InsurancePolicy,
     LedgerFlag,
     MaintenanceTask,
     OnboardingSession,
@@ -56,6 +57,13 @@ def main():
     equipment = db.query(Equipment).filter_by(home_id=home.id).first()
     check("seed created the water heater", equipment is not None and equipment.manufacturer == "Rheem")
     check("seed equipment starts at 'reported' confidence", equipment.confidence.value == "reported")
+    seed_policy = db.query(InsurancePolicy).filter_by(home_id=home.id).first()
+    check(
+        "seed attached an insurance policy with an undersized dwelling limit and no equipment_breakdown rider",
+        seed_policy is not None
+        and seed_policy.dwelling_coverage == 180000.0
+        and "equipment_breakdown" not in seed_policy.riders,
+    )
 
     # --- onboarding agent: exercised directly, against a second, independent home ---
     onboarding_session = OnboardingSession(token="verify-wiring-token", conversation=[])
@@ -129,6 +137,26 @@ def main():
         and onboarded_home.email == "verify@example.com"
         and onboarded_home.id != home.id,
     )
+
+    # --- coverage agent short-circuits cleanly when there's no policy on file yet ---
+    no_policy_run_result = coverage_agent.run(db, onboarded_home, tick=1)
+    check(
+        "coverage_agent.run() short-circuits without a Claude call when there's no policy on file",
+        no_policy_run_result["final_text"] == "No insurance policy on file yet -- nothing to analyze this tick."
+        and no_policy_run_result["actions"] == [],
+    )
+
+    # --- onboarding's link_policy tool, exercised directly ---
+    link_result = execute_tool(o_agent_tools["link_policy"], db, None, {"policy_number": "HO-TEST-001"})
+    check("onboarding link_policy wrote an InsurancePolicy row", link_result.get("status") == "linked")
+    linked_policy = db.query(InsurancePolicy).filter_by(home_id=onboarding_session.home_id).first()
+    check(
+        "linked policy is tied to the session's home with the mocked policy number",
+        linked_policy is not None and linked_policy.policy_number == "HO-TEST-001",
+    )
+
+    duplicate_link_result = execute_tool(o_agent_tools["link_policy"], db, None, {"policy_number": "HO-TEST-002"})
+    check("onboarding link_policy refuses a second policy for the same home", "error" in duplicate_link_result)
 
     # --- everything below uses the seeded demo home, untouched by onboarding ---
 
@@ -235,9 +263,58 @@ def main():
     m_nudge_id = m_nudge_result["nudge_log_id"]
     check("maintenance agent's draft_nudge wrote a second pending nudge", m_nudge_id != nudge_log_id)
 
-    # --- orchestrator: perceive both pending nudges, dispatch/queue/update profile ---
+    # --- coverage agent tools, exercised directly (seeded policy is deliberately undersized) ---
+    c_tools = {t.name: t for t in coverage_agent.build_tools(home, tick)}
+
+    rebuild_cost_result = execute_tool(c_tools["get_rebuild_cost_estimate"], db, home.id, {})
+    check(
+        "get_rebuild_cost_estimate returns a mocked estimate above the seeded dwelling coverage",
+        rebuild_cost_result["estimated_rebuild_cost"] > seed_policy.dwelling_coverage,
+    )
+
+    coverage_flag_result = execute_tool(
+        c_tools["raise_flag"],
+        db,
+        home.id,
+        {
+            "severity": "warning",
+            "title": "Dwelling coverage may be below estimated rebuild cost",
+            "description": f"Estimated rebuild cost ${rebuild_cost_result['estimated_rebuild_cost']:,.0f} vs. "
+            f"${seed_policy.dwelling_coverage:,.0f} dwelling coverage on file.",
+        },
+    )
+    coverage_flag = db.get(LedgerFlag, coverage_flag_result["flag_id"])
+    check(
+        "coverage agent's raise_flag wrote a LedgerFlag row attributed to coverage_agent",
+        coverage_flag is not None and coverage_flag.source_agent == "coverage_agent",
+    )
+
+    perception_with_flags = coverage_agent.build_perception(db, home, tick)
+    check(
+        "coverage agent's own perception distinguishes its own open flags from the equipment agent's",
+        len(perception_with_flags["coverage_agent_own_open_flags"]) == 1
+        and len(perception_with_flags["equipment_agent_open_flags"]) == 2,
+    )
+
+    c_nudge_result = execute_tool(
+        c_tools["draft_nudge"],
+        db,
+        home.id,
+        {
+            "message": "Your dwelling coverage looks low relative to today's estimated rebuild cost -- worth a quick review.",
+            "urgency": "medium",
+            "related_flag_id": coverage_flag.id,
+        },
+    )
+    c_nudge_id = c_nudge_result["nudge_log_id"]
+    check(
+        "coverage agent's draft_nudge wrote a third pending nudge",
+        c_nudge_id not in (nudge_log_id, m_nudge_id),
+    )
+
+    # --- orchestrator: perceive all three pending nudges, dispatch/queue/update profile ---
     perception = orchestrator.build_perception(db, home, tick)
-    check("orchestrator perceives both pending nudges", len(perception["pending_nudges"]) == 2)
+    check("orchestrator perceives all three pending nudges", len(perception["pending_nudges"]) == 3)
 
     o_tools = {t.name: t for t in orchestrator.build_tools(home, tick)}
 
@@ -249,6 +326,14 @@ def main():
     )
     check("dispatch_nudge returned dispatched status", dispatch_result["status"] == "dispatched")
 
+    coverage_dispatch_result = execute_tool(
+        o_tools["dispatch_nudge"],
+        db,
+        home.id,
+        {"nudge_log_id": c_nudge_id, "reason": "Real coverage gap, worth surfacing alongside the other urgent item."},
+    )
+    check("orchestrator dispatched the coverage nudge too", coverage_dispatch_result["status"] == "dispatched")
+
     queue_result = execute_tool(
         o_tools["queue_nudge"],
         db,
@@ -259,15 +344,17 @@ def main():
 
     db.refresh(nudge_entry)
     m_nudge_entry = db.get(AgentLogEntry, m_nudge_id)
-    check("dispatched nudge's content status updated in place", m_nudge_entry.content["status"] == "dispatched")
-    check("queued nudge's content status updated in place", nudge_entry.content["status"] == "queued")
+    c_nudge_entry = db.get(AgentLogEntry, c_nudge_id)
+    check("dispatched maintenance nudge's content status updated in place", m_nudge_entry.content["status"] == "dispatched")
+    check("dispatched coverage nudge's content status updated in place", c_nudge_entry.content["status"] == "dispatched")
+    check("queued equipment nudge's content status updated in place", nudge_entry.content["status"] == "queued")
 
     decision_count = db.query(AgentLogEntry).filter_by(home_id=home.id, entry_type="decision").count()
-    check("orchestrator logged a decision entry for each nudge it processed", decision_count == 2)
+    check("orchestrator logged a decision entry for each of the three nudges it processed", decision_count == 3)
 
     perception_after_decisions = orchestrator.build_perception(db, home, tick)
     check(
-        "orchestrator's perception no longer shows either nudge as pending",
+        "orchestrator's perception no longer shows any nudge as pending",
         len(perception_after_decisions["pending_nudges"]) == 0,
     )
 

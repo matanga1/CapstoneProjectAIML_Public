@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 
 from app.db import SessionLocal, init_db
-from app.models import AgentLogEntry, ConfidenceLevel, Equipment, Home
+from app.models import AgentLogEntry, ConfidenceLevel, Equipment, Home, InsurancePolicy
 
 DEMO_ADDRESS = "142 Maple Grove Ct, Springfield, IL"
 DEMO_ZIP = "62704"
@@ -35,6 +35,22 @@ def seed() -> None:
             notes="No service record on file in several years.",
         )
         db.add(equipment)
+
+        # Deliberately undersized vs. a realistic rebuild cost, and with no
+        # equipment-breakdown rider despite an aging water heater on file --
+        # gives the Coverage agent a real gap to find.
+        policy = InsurancePolicy(
+            home_id=home.id,
+            carrier="Meridian Mutual",
+            policy_number="HO-3-DEMO-001",
+            dwelling_coverage=180000.0,
+            personal_property_coverage=90000.0,
+            liability_coverage=100000.0,
+            deductible=1000.0,
+            riders=[],
+            premium_annual=1400.0,
+        )
+        db.add(policy)
         db.commit()
     finally:
         db.close()

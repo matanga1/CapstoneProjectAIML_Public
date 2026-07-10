@@ -17,15 +17,15 @@ mocked; the agent reasoning is real.
   back-and-forth chat (not a single autonomous tick): it pauses after each
   reply and waits for the homeowner's next message, persisting the
   conversation across requests via `OnboardingSession`. Tools:
-  `create_home`, `add_equipment`, `finish_onboarding`. Everything a
-  homeowner tells it is recorded as `confidence="reported"` -- onboarding
-  chat is self-reported evidence, not a professional inspection.
+  `create_home`, `add_equipment`, `link_policy`, `finish_onboarding`.
+  Everything a homeowner tells it is recorded as `confidence="reported"` --
+  onboarding chat is self-reported evidence, not a professional inspection.
 - **Home Ledger Core** (`app/models.py`, SQLAlchemy) -- `Home`, `Equipment`,
   `RepairRecord`, `MaintenanceTask`, `LedgerFlag`, `AgentLogEntry`,
-  `EngagementProfile`, `OnboardingSession`. `Equipment.confidence`
-  (`verified` / `reported`) is the field the whole verification story
-  depends on: a professional inspection or manufacturer spec lookup is
-  trusted more than a homeowner's self-submitted report.
+  `EngagementProfile`, `InsurancePolicy`, `OnboardingSession`.
+  `Equipment.confidence` (`verified` / `reported`) is the field the whole
+  verification story depends on: a professional inspection or manufacturer
+  spec lookup is trusted more than a homeowner's self-submitted report.
 - **Equipment Lifecycle agent** (`app/agents/equipment_agent.py`) -- goal:
   minimize the cost of unplanned equipment failure. Reads `equipment[]` +
   `repair_history`; tools: `get_contractor_quotes`, `lookup_equipment_spec`,
@@ -34,13 +34,23 @@ mocked; the agent reasoning is real.
   the home ahead of preventive-maintenance windows (seasonal/weather-
   triggered, not a fixed calendar). Tools: `get_weather_forecast`,
   `write_maintenance_task`, `draft_nudge`.
+- **Coverage agent** (`app/agents/coverage_agent.py`) -- goal: find gaps
+  between the homeowner's actual insurance policy and what their home is
+  actually worth protecting. Doesn't judge equipment condition itself (it
+  reads the Equipment agent's flags/notes as input); compares dwelling
+  coverage against a rebuild-cost estimate and checks for a missing
+  equipment-breakdown rider given at-risk equipment on file. Tools:
+  `get_rebuild_cost_estimate`, `raise_flag`, `draft_nudge`. This is the
+  agent most directly tied to the insurer-bolt-on business model: it's not
+  just loss-prevention, it's a coverage-gap finder an insurer could use to
+  identify underinsured policies worth a rider/limit conversation.
 - **Orchestrator** (`app/agents/orchestrator.py`, a meta-agent) -- doesn't
-  judge home condition itself; perceives both agents' drafted nudges via
+  judge home condition itself; perceives every agent's drafted nudges via
   `AgentLogEntry`, decides what dispatches now vs. queues (weighing
   asymmetric urgency, e.g. a hard deadline vs. a soft one), and writes a
   learned `EngagementProfile` that every agent's messaging step reads
   before it speaks.
-- The three autonomous agents each run a real perceive -> plan (Claude
+- The four autonomous agents each run a real perceive -> plan (Claude
   tool-calling) -> act -> observe loop via the shared `run_agent_loop()`
   wrapper in `app/agents/base.py`, around the Anthropic Messages API (model
   `claude-sonnet-5` by default, configurable via `CLAUDE_MODEL`). The
@@ -60,22 +70,30 @@ demo, not for a real deployment (see `SECRET_KEY` in `.env.example`).
 
 `app/tools/mock_tools.py`: `get_contractor_quotes` (contractor_net),
 `lookup_equipment_spec` (spec_db), `get_weather_forecast` (weather_api),
-`get_climate_zone` (climate_db) -- realistic canned/randomized data, no
-live API calls. Each function is clearly labeled `MOCKED` and swappable
-for a real integration later without touching the agents that call them.
+`get_climate_zone` (climate_db), `get_policy_details` (the licensing
+insurer's own policy system), `get_rebuild_cost_estimate` (a replacement-
+cost estimator) -- realistic canned/randomized data, no live API calls.
+Each function is clearly labeled `MOCKED` and swappable for a real
+integration later without touching the agents that call them. In a real
+deployment, policy data realistically comes from the insurer's own system
+via `get_policy_details` (that's why onboarding's `link_policy` tool takes
+just a policy number, not the homeowner typing in coverage limits by hand).
 
 ## Demo scenario
 
 A fresh visitor is walked through onboarding by the Onboarding agent (their
-own address, equipment, etc. -- there's no more hardcoded seed data by
-default). The original scripted scenario -- an 11-year-old Rheem Marathon
-water heater (12-year expected life), no service record in years,
-confidence `reported`, with a scripted tick-2 "world event" that injects a
-homeowner-submitted corrosion photo report -- still exists as `app.seed.seed()`
-and is exercised directly by `scripts/verify_wiring.py`, but there's
-currently no UI route that claims an unclaimed seeded home into your
-browser session, so it isn't reachable by clicking through the app; use
-onboarding to create a home you can actually see on the dashboard.
+own address, equipment, insurance policy number, etc. -- there's no more
+hardcoded seed data by default). The original scripted scenario -- an
+11-year-old Rheem Marathon water heater (12-year expected life), no service
+record in years, confidence `reported`, with a scripted tick-2 "world
+event" that injects a homeowner-submitted corrosion photo report, plus a
+deliberately undersized insurance policy (dwelling coverage below a
+realistic rebuild-cost estimate, no equipment-breakdown rider) -- still
+exists as `app.seed.seed()` and is exercised directly by
+`scripts/verify_wiring.py`, but there's currently no UI route that claims
+an unclaimed seeded home into your browser session, so it isn't reachable
+by clicking through the app; use onboarding to create a home you can
+actually see on the dashboard.
 
 ## Setup
 
@@ -92,10 +110,10 @@ uvicorn app.main:app --reload
 Visit `http://127.0.0.1:8000/` -- a new visitor is redirected to
 `/onboarding` to chat with the Onboarding agent and set up their home. Once
 onboarding finishes, `/` shows the dashboard: the ledger view (equipment,
-flags, maintenance tasks, repair history, engagement profile) plus a full
-agent activity feed and a **Run Next Tick** button. Each tick runs the
-Equipment agent, then the Maintenance agent, then the Orchestrator, in
-order, against the shared ledger.
+insurance policy, flags, maintenance tasks, repair history, engagement
+profile) plus a full agent activity feed and a **Run Next Tick** button.
+Each tick runs the Equipment agent, then the Maintenance agent, then the
+Coverage agent, then the Orchestrator, in order, against the shared ledger.
 
 Without `ANTHROPIC_API_KEY` set, onboarding and ticks will surface an error
 banner instead of crashing (the agents need a real model call to reason and
@@ -113,9 +131,10 @@ homeledger/
     db.py                # SQLAlchemy engine/session/Base
     models.py            # Home, Equipment, RepairRecord, MaintenanceTask,
                           # LedgerFlag, AgentLogEntry, EngagementProfile,
-                          # OnboardingSession
+                          # InsurancePolicy, OnboardingSession
     claude_client.py     # Anthropic Messages API wrapper
-    seed.py              # Demo home/equipment + scripted tick-2 world event
+    seed.py              # Demo home/equipment/policy + scripted tick-2
+                          # world event
     main.py              # FastAPI app: session middleware, onboarding
                           # routes, dashboard, /tick
     tools/
@@ -125,6 +144,7 @@ homeledger/
       onboarding_agent.py # Interactive multi-turn onboarding chat
       equipment_agent.py
       maintenance_agent.py
+      coverage_agent.py
       orchestrator.py
     templates/
       onboarding.html
