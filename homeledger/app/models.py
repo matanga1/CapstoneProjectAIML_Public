@@ -39,6 +39,8 @@ class Home(Base):
     owner_name = Column(String(120), nullable=False)
     email = Column(String(255), nullable=True)
     current_tick = Column(Integer, nullable=False, default=0)
+    estimated_value = Column(Float, nullable=True)
+    last_valuation_note = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

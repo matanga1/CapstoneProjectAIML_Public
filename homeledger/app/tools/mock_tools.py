@@ -125,3 +125,77 @@ def get_rebuild_cost_estimate(zip_code: str) -> dict:
         "estimated_rebuild_cost": estimated_rebuild_cost,
         "source": "MOCKED replacement-cost estimator",
     }
+
+
+def get_home_valuation_estimate(zip_code: str, recent_work: str | None = None) -> dict:
+    """MOCKED: valuation_engine.estimate -- no live API call.
+
+    Stands in for an in-house valuation model built on home-specific ledger
+    data (equipment condition, maintenance/repair history) rather than
+    generic neighborhood comps -- the whole premise being that this beats a
+    third-party AVM/comp-based tool precisely because it has that context.
+    """
+    estimated_market_value = float(random.randint(280, 520) * 1000)
+    note = "Estimated from home-specific ledger data (equipment condition, maintenance/repair history), not generic neighborhood comps."
+    if recent_work:
+        note = f"{recent_work} {note}"
+    return {
+        "zip_code": zip_code,
+        "estimated_market_value": estimated_market_value,
+        "note": note,
+        "source": "MOCKED in-house valuation engine",
+    }
+
+
+def file_insurance_claim(policy_number: str, reason: str, zip_code: str = "00000") -> dict:
+    """MOCKED: insurer_system.file_claim -- no live API call."""
+    return {
+        "claim_number": f"CLM-{random.randint(100000, 999999)}",
+        "policy_number": policy_number,
+        "reason": reason,
+        "zip_code": zip_code,
+        "status": "under_review",
+        "payout_estimate": float(random.randint(400, 3500)),
+    }
+
+
+def get_property_tax_assessment(zip_code: str, market_value_estimate: float) -> dict:
+    """MOCKED: county_assessor.get_assessment -- no live API call.
+
+    County assessments commonly lag current market value; this simulates an
+    assessment somewhat ahead of the estimate, producing a realistic appeal
+    opportunity to evaluate.
+    """
+    assessed_value = round(market_value_estimate * random.uniform(1.05, 1.20), 2)
+    tax_rate = round(random.uniform(0.008, 0.022), 5)
+    current_annual_tax = round(assessed_value * tax_rate, 2)
+    fair_annual_tax = round(market_value_estimate * tax_rate, 2)
+    potential_annual_savings = round(current_annual_tax - fair_annual_tax, 2)
+    return {
+        "zip_code": zip_code,
+        "assessed_value": assessed_value,
+        "market_value_estimate": market_value_estimate,
+        "tax_rate": tax_rate,
+        "current_annual_tax": current_annual_tax,
+        "potential_annual_savings": potential_annual_savings,
+        "appeal_recommended": potential_annual_savings > 100,
+    }
+
+
+LEAD_MARKETPLACES = ["Pro Contractor Network", "Local Home Marketplace"]
+
+
+def submit_replacement_lead(equipment_category: str, zip_code: str) -> dict:
+    """MOCKED: contractor_net.submit_lead -- no live API call.
+
+    Stands in for a contractor-marketplace lead-gen integration: submitting
+    a homeowner's replacement need so vetted contractors can follow up.
+    """
+    return {
+        "lead_id": f"LEAD-{random.randint(100000, 999999)}",
+        "marketplace": random.choice(LEAD_MARKETPLACES),
+        "equipment_category": equipment_category,
+        "zip_code": zip_code,
+        "contractors_notified": random.randint(2, 5),
+        "status": "submitted",
+    }

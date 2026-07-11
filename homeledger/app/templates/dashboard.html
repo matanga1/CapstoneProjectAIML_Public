@@ -105,6 +105,18 @@
           </form>
         </div>
 
+        <h2>Home Valuation</h2>
+        {% if home.estimated_value %}
+        <div class="card">
+          <div class="small">
+            <div>Estimated market value: <strong>${{ "{:,.0f}".format(home.estimated_value) }}</strong></div>
+            {% if home.last_valuation_note %}<div class="text-muted mt-2">{{ home.last_valuation_note }}</div>{% endif %}
+          </div>
+        </div>
+        {% else %}
+        <p class="text-muted">No valuation estimate yet.</p>
+        {% endif %}
+
         <h2>Insurance Policy</h2>
         {% if insurance_policy %}
         <div class="card">
