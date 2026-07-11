@@ -219,6 +219,22 @@ tr:last-child td {
   border-left: 4px solid #d63384;
 }
 
+.agent-entry-valuation_event {
+  border-left: 4px solid #20c997;
+}
+
+.agent-entry-insurance_event {
+  border-left: 4px solid #6f42c1;
+}
+
+.agent-entry-tax_appeal_event {
+  border-left: 4px solid #a67c00;
+}
+
+.agent-entry-shopping_lead_event {
+  border-left: 4px solid #0dcaf0;
+}
+
 .chat-container {
   max-width: 700px;
   padding-top: 1rem;

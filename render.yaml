@@ -17,5 +17,11 @@ services:
         sync: false
       - key: SECRET_KEY
         sync: false
+      # Optional but recommended: a Postgres connection string (e.g. from a
+      # free Neon project) so demo data survives redeploys and restarts.
+      # Render's own disk resets on every deploy, so leaving this unset
+      # falls back to ephemeral SQLite (app/config.py's default) -- fine
+      # for a quick look, but every code push wipes onboarding data. See
+      # homeledger/README.md "Free demo hosting" for setup steps.
       - key: DATABASE_URL
-        value: sqlite:///./data/homeledger.db
+        sync: false

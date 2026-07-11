@@ -85,15 +85,37 @@ A fresh visitor is walked through onboarding by the Onboarding agent (their
 own address, equipment, insurance policy number, etc. -- there's no more
 hardcoded seed data by default). The original scripted scenario -- an
 11-year-old Rheem Marathon water heater (12-year expected life), no service
-record in years, confidence `reported`, with a scripted tick-2 "world
-event" that injects a homeowner-submitted corrosion photo report, plus a
-deliberately undersized insurance policy (dwelling coverage below a
-realistic rebuild-cost estimate, no equipment-breakdown rider) -- still
-exists as `app.seed.seed()` and is exercised directly by
-`scripts/verify_wiring.py`, but there's currently no UI route that claims
-an unclaimed seeded home into your browser session, so it isn't reachable
-by clicking through the app; use onboarding to create a home you can
-actually see on the dashboard.
+record in years, confidence `reported`, plus a deliberately undersized
+insurance policy (dwelling coverage below a realistic rebuild-cost
+estimate, no equipment-breakdown rider) -- still exists as `app.seed.seed()`
+and is exercised directly by `scripts/verify_wiring.py`, but there's
+currently no UI route that claims an unclaimed seeded home into your
+browser session, so it isn't reachable by clicking through the app; use
+onboarding to create a home you can actually see on the dashboard.
+
+### The 10-tick story arc
+
+`app.seed.inject_tick_world_event()` runs on every `/tick`, for every
+home, standing in for real integrations and agent domains that don't
+exist yet as actual Claude-tool-calling agents. It scripts a fixed
+narrative across a home's first 10 ticks, centered on whichever equipment
+the homeowner described (prefers a water heater if there is one, else
+whatever was entered first):
+
+| Tick | Beat |
+| --- | --- |
+| 2 | Homeowner-submitted photo report -- visible corrosion noted on the equipment |
+| 3 | Service call -- a contractor visit, logged as a `RepairRecord` |
+| 4 | Property valuation impact -- the recent service factors into a `get_home_valuation_estimate` call, updating `Home.estimated_value` (shown in the new **Home Valuation** card) |
+| 5 | Insurance event -- a mocked claim filed against the home's policy |
+| 7 | Property tax appeal -- assessed value vs. the tick-4 market estimate, flags a potential appeal |
+| 9 | Appliance shopping lead -- a mocked lead submitted to a contractor marketplace for a replacement |
+
+Each beat is logged as an `AgentLogEntry` (`agent_name="system"`) with its
+own `entry_type` (`world_event`, `valuation_event`, `insurance_event`,
+`tax_appeal_event`, `shopping_lead_event`), color-coded in the Agent
+Activity Feed. Click **Run Next Tick** ten times on a home with at least
+one piece of equipment on file to see the whole arc play out.
 
 ## Setup
 
@@ -144,25 +166,49 @@ from this GitHub repo's `homeledger/` subdirectory on every push to
 2. **New +** -> **Blueprint** -> connect this GitHub repo (Render will
    ask for repo access the first time). Render detects `render.yaml`
    automatically and shows the `homeledger-demo` service it defines.
-3. Click through to create it. Render will prompt for the two secrets
-   marked `sync: false` in `render.yaml`:
+3. Click through to create it. Render will prompt for the secrets marked
+   `sync: false` in `render.yaml`:
    - `ANTHROPIC_API_KEY`
    - `SECRET_KEY` (any random string -- signs the session cookie)
+   - `DATABASE_URL` -- optional, see **Persistent data** below. Leave it
+     blank to start; the app falls back to ephemeral SQLite either way.
 4. Deploy. First build takes a few minutes; after that, Render watches
    `main` and redeploys automatically on every push touching
    `homeledger/**`.
 5. Your demo link is `https://homeledger-demo.onrender.com` (or whatever
    Render assigns/you customize).
 
-Free-tier tradeoffs: the service spins down after 15 minutes of
-inactivity (first request after that takes ~30-60s to wake back up), and
-storage is ephemeral -- the SQLite file resets on redeploy/restart, same
-as the Hugging Face path below.
+Free-tier tradeoff: the service spins down after 15 minutes of
+inactivity (first request after that takes ~30-60s to wake back up).
 
 **To delete everything from Render later** (e.g. migrating to a more
 scalable host): Render dashboard -> the service -> Settings -> scroll to
 "Delete Web Service". That's it -- your GitHub repo is completely
 untouched, since Render only ever reads from it.
+
+#### Persistent data (so you don't have to re-onboard after every deploy)
+
+By default, `DATABASE_URL` isn't set, and the app falls back to SQLite on
+Render's own disk -- which is ephemeral, so onboarding data resets on
+every redeploy (including ones triggered by a routine code push) and
+every restart, not just a manual reset. For a demo you're actually going
+to keep test-driving over time, point `DATABASE_URL` at a real Postgres
+instance instead, so data survives redeploys and restarts:
+
+1. Create a free Postgres database at https://neon.com (or
+   https://neon.tech) -- no credit card required, and unlike Render's own
+   free Postgres (which expires 30 days after creation), Neon's free tier
+   doesn't expire.
+2. Copy the connection string Neon gives you (starts with `postgresql://`).
+3. On Render: your service -> **Environment** -> set `DATABASE_URL` to
+   that connection string -> save. Render redeploys automatically; the
+   app creates its tables on that database on first boot (no separate
+   migration step needed).
+
+From then on, onboarding a home once is enough -- it'll still be there
+the next time you (or Render, on a new push) redeploy. `psycopg2-binary`
+is already in `requirements.txt` so no other setup is needed for Postgres
+to work.
 
 ### Hugging Face Spaces (alternate, may require a paid plan)
 

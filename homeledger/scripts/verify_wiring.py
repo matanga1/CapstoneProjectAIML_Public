@@ -32,6 +32,7 @@ from app.models import (  # noqa: E402
     LedgerFlag,
     MaintenanceTask,
     OnboardingSession,
+    RepairRecord,
 )
 from app.seed import inject_tick_world_event, seed  # noqa: E402
 
@@ -228,6 +229,53 @@ def main():
         "equipment agent's perception still reports 'reported' confidence (self-submitted, not verified)",
         perception_after_event["equipment"][0]["confidence"] == "reported",
     )
+
+    # --- ticks 3-9: rest of the scripted demo narrative (service call,
+    # valuation impact, insurance event, tax appeal, appliance-shopping lead) ---
+    for narrative_tick in (3, 4, 5, 6, 7, 8, 9, 10):
+        inject_tick_world_event(db, home, narrative_tick)
+
+    service_call = db.query(AgentLogEntry).filter_by(home_id=home.id, tick=3, entry_type="world_event").first()
+    check(
+        "tick-3 service call was logged and wrote a repair record",
+        service_call is not None and service_call.content["event"] == "service_call",
+    )
+    repair_record = db.query(RepairRecord).filter_by(equipment_id=equipment.id).first()
+    check("tick-3 service call created a RepairRecord tied to the equipment", repair_record is not None)
+
+    valuation_event = db.query(AgentLogEntry).filter_by(home_id=home.id, tick=4, entry_type="valuation_event").first()
+    db.refresh(home)
+    check(
+        "tick-4 valuation event set Home.estimated_value and logged the impact",
+        valuation_event is not None and home.estimated_value is not None and home.estimated_value > 0,
+    )
+
+    insurance_event = db.query(AgentLogEntry).filter_by(home_id=home.id, tick=5, entry_type="insurance_event").first()
+    check(
+        "tick-5 insurance event filed a mocked claim",
+        insurance_event is not None and "claim_number" in insurance_event.content,
+    )
+
+    tax_appeal_event = db.query(AgentLogEntry).filter_by(home_id=home.id, tick=7, entry_type="tax_appeal_event").first()
+    check(
+        "tick-7 tax appeal event compared assessed vs. market value",
+        tax_appeal_event is not None and "potential_annual_savings" in tax_appeal_event.content,
+    )
+
+    shopping_lead_event = (
+        db.query(AgentLogEntry).filter_by(home_id=home.id, tick=9, entry_type="shopping_lead_event").first()
+    )
+    check(
+        "tick-9 shopping lead event submitted a mocked contractor-marketplace lead",
+        shopping_lead_event is not None and "lead_id" in shopping_lead_event.content,
+    )
+
+    no_event_ticks = [
+        t
+        for t in (1, 6, 8, 10)
+        if db.query(AgentLogEntry).filter_by(home_id=home.id, tick=t, agent_name="system").first() is not None
+    ]
+    check("ticks without a scripted narrative beat (1, 6, 8, 10) logged no system world event", no_event_ticks == [])
 
     # --- maintenance agent tools, exercised directly ---
     m_tools = {t.name: t for t in maintenance_agent.build_tools(home, tick)}
