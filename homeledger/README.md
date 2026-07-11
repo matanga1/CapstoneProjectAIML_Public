@@ -144,6 +144,38 @@ tools, ledger writes, onboarding flow, and orchestrator dispatch/queue
 logic can all still be exercised directly without a key -- see
 `scripts/verify_wiring.py`.
 
+## Evaluating agent judgment (golden-path evals)
+
+`scripts/verify_wiring.py` proves the tool-execution plumbing works, but it
+calls tool handlers directly and never touches Claude -- it can't tell you
+whether the model actually *chooses* the right tool for a given situation.
+`scripts/eval_agents.py` does: it drives the real agent loops against fixed,
+hand-built scenarios (a home with a specific equipment/policy/nudge state)
+and asserts on which tools got called -- e.g. an 11-year-old, unserviced,
+corroding water heater should raise a flag; a new, verified furnace should
+not; a policy with dwelling coverage well under the rebuild estimate and no
+equipment-breakdown rider should raise a coverage gap; an urgent,
+deadline-bound nudge should get dispatched, not queued.
+
+```bash
+cd homeledger
+# ANTHROPIC_API_KEY must be set -- this makes real, billed Claude API calls
+python scripts/eval_agents.py
+```
+
+A few things worth knowing before running it:
+
+- **It costs money and isn't fully deterministic.** Unlike `verify_wiring.py`,
+  these are live model calls -- a rare individual `[FAIL]` isn't automatically
+  a regression; rerun before concluding something actually broke. The
+  `TRIALS` constant at the top controls how many times each scenario runs,
+  for more confidence at proportionally higher cost.
+- **Assertions check which tool got called, not exact wording** (e.g. "did
+  `raise_flag` get called," not "does the message say X") -- asserting on
+  exact text would be brittle against ordinary, harmless model variance.
+- Covers all five agents: Equipment, Maintenance, Coverage, Orchestrator, and
+  the interactive Onboarding agent (scripted multi-turn conversations).
+
 ## Free demo hosting
 
 **Recommended: Render**, below. Hugging Face Spaces was the original plan
