@@ -185,6 +185,45 @@ def add_equipment(
         db.close()
 
 
+@app.post("/equipment/{equipment_id}")
+def edit_equipment(
+    request: Request,
+    equipment_id: int,
+    name: str = Form(...),
+    category: str = Form(...),
+    manufacturer: str = Form(""),
+    model: str = Form(""),
+    install_date: str = Form(""),
+    expected_lifespan_years: str = Form(""),
+    confidence: str = Form("reported"),
+    notes: str = Form(""),
+):
+    home_id = request.session.get("home_id")
+    if not home_id:
+        return RedirectResponse("/onboarding", status_code=303)
+
+    db = SessionLocal()
+    try:
+        equipment = db.get(Equipment, equipment_id)
+        if equipment is None or equipment.home_id != home_id:
+            return RedirectResponse("/", status_code=303)
+
+        equipment.name = name
+        equipment.category = category
+        equipment.manufacturer = manufacturer or None
+        equipment.model = model or None
+        equipment.install_date = datetime.fromisoformat(install_date) if install_date else None
+        equipment.expected_lifespan_years = int(expected_lifespan_years) if expected_lifespan_years else None
+        equipment.confidence = ConfidenceLevel(confidence)
+        equipment.notes = notes or None
+        equipment.updated_at = datetime.utcnow()
+        db.add(equipment)
+        db.commit()
+        return RedirectResponse("/", status_code=303)
+    finally:
+        db.close()
+
+
 @app.post("/home/contact")
 def update_contact(request: Request, owner_name: str = Form(...), email: str = Form(...)):
     home_id = request.session.get("home_id")
@@ -200,6 +239,7 @@ def update_contact(request: Request, owner_name: str = Form(...), email: str = F
 
         home.owner_name = owner_name
         home.email = email
+        home.updated_at = datetime.utcnow()
         db.add(home)
         db.commit()
         return RedirectResponse("/", status_code=303)
