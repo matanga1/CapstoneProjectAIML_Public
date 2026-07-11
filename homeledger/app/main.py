@@ -1,5 +1,6 @@
 import json
 import secrets
+from datetime import datetime
 
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import RedirectResponse
@@ -12,6 +13,7 @@ from app.config import settings
 from app.db import SessionLocal, init_db
 from app.models import (
     AgentLogEntry,
+    ConfidenceLevel,
     EngagementProfile,
     Equipment,
     Home,
@@ -137,6 +139,69 @@ def run_tick(request: Request):
         except RuntimeError as exc:
             return RedirectResponse(f"/?error={exc}", status_code=303)
 
+        return RedirectResponse("/", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/equipment")
+def add_equipment(
+    request: Request,
+    name: str = Form(...),
+    category: str = Form(...),
+    manufacturer: str = Form(""),
+    model: str = Form(""),
+    install_date: str = Form(""),
+    expected_lifespan_years: str = Form(""),
+    confidence: str = Form("reported"),
+    notes: str = Form(""),
+):
+    home_id = request.session.get("home_id")
+    if not home_id:
+        return RedirectResponse("/onboarding", status_code=303)
+
+    db = SessionLocal()
+    try:
+        home = db.get(Home, home_id)
+        if home is None:
+            request.session.pop("home_id", None)
+            return RedirectResponse("/onboarding", status_code=303)
+
+        equipment = Equipment(
+            home_id=home.id,
+            name=name,
+            category=category,
+            manufacturer=manufacturer or None,
+            model=model or None,
+            install_date=datetime.fromisoformat(install_date) if install_date else None,
+            expected_lifespan_years=int(expected_lifespan_years) if expected_lifespan_years else None,
+            confidence=ConfidenceLevel(confidence),
+            notes=notes or None,
+        )
+        db.add(equipment)
+        db.commit()
+        return RedirectResponse("/", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/home/contact")
+def update_contact(request: Request, owner_name: str = Form(...), email: str = Form(...)):
+    home_id = request.session.get("home_id")
+    if not home_id:
+        return RedirectResponse("/onboarding", status_code=303)
+
+    db = SessionLocal()
+    try:
+        home = db.get(Home, home_id)
+        if home is None:
+            request.session.pop("home_id", None)
+            return RedirectResponse("/onboarding", status_code=303)
+
+        home.owner_name = owner_name
+        home.email = email
+        db.add(home)
+        db.commit()
         return RedirectResponse("/", status_code=303)
     finally:
         db.close()
