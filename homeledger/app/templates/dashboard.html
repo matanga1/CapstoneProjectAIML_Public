@@ -37,7 +37,12 @@
               <input type="email" name="email" value="{{ home.email or '' }}" required>
               <span class="text-muted small">Nudges are simulated, not actually emailed -- watch the Agent Activity Feed instead.</span>
             </label>
-            <div class="form-actions"><button type="submit" class="btn btn-primary">Save</button></div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">Save</button>
+              {% if home.updated_at %}
+              <span class="text-muted small ms-2">Last updated {{ home.updated_at.strftime("%Y-%m-%d %H:%M") }} UTC</span>
+              {% endif %}
+            </div>
           </form>
         </div>
 
@@ -50,15 +55,31 @@
               {{ e.confidence.value }}
             </span>
           </div>
-          <div class="text-muted small">
-            {% set make = [e.manufacturer, e.model] | select | join(' ') %}
-            {% if make %}{{ make }} &middot; {% endif %}category: {{ e.category }}
-            {% if e.install_date %} &middot; installed {{ e.install_date.date() }}{% endif %}
-            {% if e.expected_lifespan_years %} &middot; expected life {{ e.expected_lifespan_years }}y{% endif %}
-          </div>
-          {% if e.notes %}
-          <pre class="equipment-notes">{{ e.notes }}</pre>
-          {% endif %}
+          <form action="/equipment/{{ e.id }}" method="post" class="form-grid">
+            <label>Name<input type="text" name="name" value="{{ e.name }}" required></label>
+            <label>Category<input type="text" name="category" value="{{ e.category }}" required></label>
+            <label>Manufacturer<input type="text" name="manufacturer" value="{{ e.manufacturer or '' }}"></label>
+            <label>Model<input type="text" name="model" value="{{ e.model or '' }}"></label>
+            <label>Install date
+              <input type="date" name="install_date" value="{{ e.install_date.date() if e.install_date else '' }}">
+            </label>
+            <label>Expected lifespan (years)
+              <input type="number" name="expected_lifespan_years" min="0" value="{{ e.expected_lifespan_years or '' }}">
+            </label>
+            <label>Confidence
+              <select name="confidence">
+                <option value="reported" {{ "selected" if e.confidence.value == "reported" else "" }}>reported (self-submitted)</option>
+                <option value="verified" {{ "selected" if e.confidence.value == "verified" else "" }}>verified (professionally inspected)</option>
+              </select>
+            </label>
+            <label class="form-grid-full">Notes<textarea name="notes" rows="2">{{ e.notes or '' }}</textarea></label>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary">Save</button>
+              {% if e.updated_at %}
+              <span class="text-muted small ms-2">Last updated {{ e.updated_at.strftime("%Y-%m-%d %H:%M") }} UTC</span>
+              {% endif %}
+            </div>
+          </form>
         </div>
         {% else %}
         <p class="text-muted">No equipment on record.</p>

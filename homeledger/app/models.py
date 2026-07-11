@@ -40,6 +40,7 @@ class Home(Base):
     email = Column(String(255), nullable=True)
     current_tick = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     equipment = relationship("Equipment", back_populates="home", cascade="all, delete-orphan")
     maintenance_tasks = relationship("MaintenanceTask", back_populates="home", cascade="all, delete-orphan")
@@ -67,6 +68,7 @@ class Equipment(Base):
     confidence = Column(Enum(ConfidenceLevel), nullable=False, default=ConfidenceLevel.reported)
     notes = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     home = relationship("Home", back_populates="equipment")
     repair_records = relationship("RepairRecord", back_populates="equipment", cascade="all, delete-orphan")
