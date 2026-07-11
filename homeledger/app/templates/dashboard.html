@@ -29,6 +29,18 @@
 
     <div class="layout">
       <div class="ledger-column">
+        <h2>Contact Info</h2>
+        <div class="card">
+          <form action="/home/contact" method="post" class="form-grid">
+            <label>Name<input type="text" name="owner_name" value="{{ home.owner_name }}" required></label>
+            <label>Email
+              <input type="email" name="email" value="{{ home.email or '' }}" required>
+              <span class="text-muted small">Nudges are simulated, not actually emailed -- watch the Agent Activity Feed instead.</span>
+            </label>
+            <div class="form-actions"><button type="submit" class="btn btn-primary">Save</button></div>
+          </form>
+        </div>
+
         <h2>Equipment</h2>
         {% for e in equipment %}
         <div class="card">
@@ -51,6 +63,26 @@
         {% else %}
         <p class="text-muted">No equipment on record.</p>
         {% endfor %}
+
+        <div class="card">
+          <div class="card-header"><h3>Add Equipment</h3></div>
+          <form action="/equipment" method="post" class="form-grid">
+            <label>Name<input type="text" name="name" placeholder="Basement Water Heater" required></label>
+            <label>Category<input type="text" name="category" placeholder="water_heater, hvac, roof, ..." required></label>
+            <label>Manufacturer<input type="text" name="manufacturer"></label>
+            <label>Model<input type="text" name="model"></label>
+            <label>Install date<input type="date" name="install_date"></label>
+            <label>Expected lifespan (years)<input type="number" name="expected_lifespan_years" min="0"></label>
+            <label>Confidence
+              <select name="confidence">
+                <option value="reported" selected>reported (self-submitted)</option>
+                <option value="verified">verified (professionally inspected)</option>
+              </select>
+            </label>
+            <label class="form-grid-full">Notes<textarea name="notes" rows="2"></textarea></label>
+            <div class="form-actions"><button type="submit" class="btn btn-primary">Add Equipment</button></div>
+          </form>
+        </div>
 
         <h2>Insurance Policy</h2>
         {% if insurance_policy %}
