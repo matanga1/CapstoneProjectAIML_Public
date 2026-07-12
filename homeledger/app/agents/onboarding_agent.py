@@ -1,5 +1,4 @@
 import json
-from datetime import datetime
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -9,6 +8,7 @@ from app.claude_client import create_message
 from app.config import settings
 from app.models import ConfidenceLevel, Equipment, Home, InsurancePolicy, OnboardingSession
 from app.tools import mock_tools
+from app.utils import parse_flexible_date
 
 AGENT_NAME = "onboarding_agent"
 
@@ -70,7 +70,7 @@ def build_tools(db: Session, onboarding_session: OnboardingSession) -> list[Tool
             category=category,
             manufacturer=manufacturer,
             model=model,
-            install_date=datetime.fromisoformat(install_date) if install_date else None,
+            install_date=parse_flexible_date(install_date),
             expected_lifespan_years=expected_lifespan_years,
             confidence=ConfidenceLevel(confidence),
             notes=notes,

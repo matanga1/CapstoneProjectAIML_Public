@@ -25,6 +25,7 @@ from app.models import (
 )
 from app.seed import escalate_stale_flags, inject_tick_world_event
 from app.tools import mock_tools
+from app.utils import parse_flexible_date
 
 app = FastAPI(title="HomeLedger")
 app.add_middleware(SessionMiddleware, secret_key=settings.SECRET_KEY)
@@ -234,7 +235,7 @@ def add_equipment(
             category=category,
             manufacturer=manufacturer or None,
             model=model or None,
-            install_date=datetime.fromisoformat(install_date) if install_date else None,
+            install_date=parse_flexible_date(install_date),
             expected_lifespan_years=int(expected_lifespan_years) if expected_lifespan_years else None,
             confidence=ConfidenceLevel(confidence),
             notes=notes or None,
@@ -273,7 +274,7 @@ def edit_equipment(
         equipment.category = category
         equipment.manufacturer = manufacturer or None
         equipment.model = model or None
-        equipment.install_date = datetime.fromisoformat(install_date) if install_date else None
+        equipment.install_date = parse_flexible_date(install_date)
         equipment.expected_lifespan_years = int(expected_lifespan_years) if expected_lifespan_years else None
         equipment.confidence = ConfidenceLevel(confidence)
         equipment.notes = notes or None

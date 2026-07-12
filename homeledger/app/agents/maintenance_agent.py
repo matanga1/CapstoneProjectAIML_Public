@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from app.agents.base import Tool, run_agent_loop
 from app.models import AgentLogEntry, EngagementProfile, Equipment, MaintenanceTask, TaskStatus
 from app.tools import mock_tools
+from app.utils import parse_flexible_date
 
 AGENT_NAME = "maintenance_agent"
 
@@ -90,7 +91,7 @@ def build_tools(home, tick: int) -> list[Tool]:
             title=title,
             description=description,
             trigger_reason=trigger_reason,
-            due_date=datetime.fromisoformat(due_date) if due_date else None,
+            due_date=parse_flexible_date(due_date),
             status=TaskStatus.pending,
         )
         db.add(task)
