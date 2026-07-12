@@ -27,7 +27,35 @@
       </form>
     </div>
 
-    {% set escalated_flags = flags | selectattr("escalated") | selectattr("status.value", "equalto", "open") | list %}
+    {% set open_flags = flags | selectattr("status.value", "equalto", "open") | list %}
+    {% set escalated_flags = open_flags | selectattr("escalated") | list %}
+
+    <div class="stat-strip">
+      <div class="stat">
+        <p class="stat-label">Est. market value</p>
+        <p class="stat-value">{{ "${:,.0f}".format(home.estimated_value) if home.estimated_value else "—" }}</p>
+      </div>
+      <div class="stat">
+        <p class="stat-label">Dwelling coverage</p>
+        <p class="stat-value">{{ "${:,.0f}".format(insurance_policy.dwelling_coverage) if insurance_policy else "—" }}</p>
+        {% if not insurance_policy %}<p class="stat-note warn">No policy on file</p>{% endif %}
+      </div>
+      <div class="stat">
+        <p class="stat-label">Open ledger flags</p>
+        <p class="stat-value">{{ open_flags | length }}</p>
+        {% if escalated_flags %}<p class="stat-note danger">{{ escalated_flags | length }} escalated</p>{% endif %}
+      </div>
+      <div class="stat">
+        <p class="stat-label">Potential tax savings</p>
+        {% if tax_appeal and tax_appeal.appeal_recommended %}
+        <p class="stat-value">{{ "${:,.0f}".format(tax_appeal.potential_annual_savings) }}/yr</p>
+        <p class="stat-note">{{ "Appeal started" if appeal_started else "Appeal recommended" }}</p>
+        {% else %}
+        <p class="stat-value">—</p>
+        {% endif %}
+      </div>
+    </div>
+
     {% if escalated_flags or (tax_appeal and tax_appeal.appeal_recommended and not appeal_started) %}
     <div class="attention-section">
       <h2>Needs Attention</h2>
@@ -83,7 +111,8 @@
 
         <h2>Equipment</h2>
         {% for e in equipment %}
-        <div class="card">
+        {% set equipment_escalated = escalated_flags | selectattr("equipment_id", "equalto", e.id) | list %}
+        <div class="card {{ 'sev-danger' if equipment_escalated else ('sev-good' if e.confidence.value == 'verified' else 'sev-warning') }}">
           <div class="card-header">
             <h3>{{ e.name }}</h3>
             <span class="badge {{ 'badge-success' if e.confidence.value == 'verified' else 'badge-warning' }}">
