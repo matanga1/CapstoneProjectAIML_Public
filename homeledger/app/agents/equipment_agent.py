@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from sqlalchemy.orm import Session
 
 from app.agents.base import Tool, run_agent_loop
@@ -24,9 +26,13 @@ tone and urgency of anything you draft.
 
 Use your tools to: look up manufacturer specs, get contractor quotes when repair/replacement cost
 is relevant to your assessment, raise a ledger flag when an equipment's risk crosses a threshold
-worth surfacing, and draft a homeowner-facing nudge tied to a flag you raised. Do not raise a flag
-or draft a nudge for routine, low-risk observations, and do not raise a duplicate flag for something
-already open. Only act when your assessment materially changes something.
+worth surfacing, resolve a flag you previously raised once new evidence (e.g. a repair record) shows
+the issue is actually addressed, and draft a homeowner-facing nudge tied to a flag you raised. Do not
+raise a flag or draft a nudge for routine, low-risk observations, and do not raise a duplicate flag
+for something already open. Each open flag you raised shows how many ticks it's been open
+(`ticks_open`) -- a flag open several ticks with no repair record and no new information is a signal
+worth a more urgent nudge, not something to silently re-raise. Only act when your assessment
+materially changes something.
 
 When you are done, reply with a short plain-text summary of your assessment and any actions you took."""
 
@@ -74,7 +80,14 @@ def build_perception(db: Session, home, tick: int) -> dict:
     ]
 
     open_flags = [
-        {"id": f.id, "equipment_id": f.equipment_id, "severity": f.severity.value, "title": f.title}
+        {
+            "id": f.id,
+            "equipment_id": f.equipment_id,
+            "severity": f.severity.value,
+            "title": f.title,
+            "source_agent": f.source_agent,
+            "ticks_open": (tick - f.tick_raised) if f.tick_raised is not None else None,
+        }
         for f in db.query(LedgerFlag).filter_by(home_id=home.id, status=FlagStatus.open).all()
     ]
 
@@ -117,11 +130,22 @@ def build_tools(home, tick: int) -> list[Tool]:
             title=title,
             description=description,
             source_agent=AGENT_NAME,
+            tick_raised=tick,
         )
         db.add(flag)
         db.commit()
         db.refresh(flag)
         return {"flag_id": flag.id, "status": "raised"}
+
+    def resolve_flag_handler(db, home_id, flag_id: int, reason: str) -> dict:
+        flag = db.get(LedgerFlag, flag_id)
+        if flag is None or flag.home_id != home_id or flag.source_agent != AGENT_NAME:
+            return {"error": f"no flag {flag_id} raised by {AGENT_NAME} for this home"}
+        flag.status = FlagStatus.resolved
+        flag.resolved_at = datetime.utcnow()
+        db.add(flag)
+        db.commit()
+        return {"flag_id": flag.id, "status": "resolved", "reason": reason}
 
     def draft_nudge_handler(
         db,
@@ -187,6 +211,22 @@ def build_tools(home, tick: int) -> list[Tool]:
                 "required": ["equipment_id", "severity", "title", "description"],
             },
             handler=raise_flag_handler,
+        ),
+        Tool(
+            name="resolve_flag",
+            description=(
+                "Resolve a flag you previously raised once new evidence (e.g. a repair record, an "
+                "updated inspection) shows the issue it was tracking is actually addressed."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "flag_id": {"type": "integer"},
+                    "reason": {"type": "string"},
+                },
+                "required": ["flag_id", "reason"],
+            },
+            handler=resolve_flag_handler,
         ),
         Tool(
             name="draft_nudge",

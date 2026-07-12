@@ -23,7 +23,8 @@ from app.models import (
     OnboardingSession,
     RepairRecord,
 )
-from app.seed import inject_tick_world_event
+from app.seed import escalate_stale_flags, inject_tick_world_event
+from app.tools import mock_tools
 
 app = FastAPI(title="HomeLedger")
 app.add_middleware(SessionMiddleware, secret_key=settings.SECRET_KEY)
@@ -91,6 +92,25 @@ def dashboard(request: Request):
             db.query(AgentLogEntry).filter_by(home_id=home.id).order_by(AgentLogEntry.created_at.desc()).limit(150).all()
         )
 
+        tax_appeal_entry = (
+            db.query(AgentLogEntry)
+            .filter_by(home_id=home.id, entry_type="tax_appeal_event")
+            .order_by(AgentLogEntry.created_at.desc())
+            .first()
+        )
+        appeal_started = False
+        if tax_appeal_entry is not None:
+            appeal_started = (
+                db.query(AgentLogEntry)
+                .filter(
+                    AgentLogEntry.home_id == home.id,
+                    AgentLogEntry.entry_type == "tax_appeal_started",
+                    AgentLogEntry.created_at >= tax_appeal_entry.created_at,
+                )
+                .first()
+                is not None
+            )
+
         return templates.TemplateResponse(
             "dashboard.html",
             {
@@ -103,6 +123,8 @@ def dashboard(request: Request):
                 "engagement_profile": engagement_profile,
                 "insurance_policy": insurance_policy,
                 "agent_log": agent_log,
+                "tax_appeal": tax_appeal_entry.content if tax_appeal_entry else None,
+                "appeal_started": appeal_started,
                 "error": request.query_params.get("error"),
             },
         )
@@ -130,6 +152,7 @@ def run_tick(request: Request):
         db.refresh(home)
 
         inject_tick_world_event(db, home, tick)
+        escalate_stale_flags(db, home, tick)
 
         try:
             equipment_agent.run(db, home, tick)
@@ -241,6 +264,82 @@ def update_contact(request: Request, owner_name: str = Form(...), email: str = F
         home.email = email
         home.updated_at = datetime.utcnow()
         db.add(home)
+        db.commit()
+        return RedirectResponse("/", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/insurance/link")
+def link_insurance(request: Request, policy_number: str = Form(...)):
+    home_id = request.session.get("home_id")
+    if not home_id:
+        return RedirectResponse("/onboarding", status_code=303)
+
+    db = SessionLocal()
+    try:
+        home = db.get(Home, home_id)
+        if home is None:
+            request.session.pop("home_id", None)
+            return RedirectResponse("/onboarding", status_code=303)
+
+        # Replaces any existing policy rather than refusing, unlike
+        # onboarding's link_policy tool -- this route exists specifically so
+        # a different mocked policy can be swapped in to test the Coverage
+        # agent against a fresh scenario without redoing onboarding.
+        existing = db.query(InsurancePolicy).filter_by(home_id=home.id).first()
+        if existing is not None:
+            db.delete(existing)
+            db.commit()
+
+        details = mock_tools.get_policy_details(policy_number, zip_code=home.zip_code)
+        policy = InsurancePolicy(
+            home_id=home.id,
+            carrier=details["carrier"],
+            policy_number=details["policy_number"],
+            dwelling_coverage=details["dwelling_coverage"],
+            personal_property_coverage=details["personal_property_coverage"],
+            liability_coverage=details["liability_coverage"],
+            deductible=details["deductible"],
+            riders=details["riders"],
+            premium_annual=details["premium_annual"],
+        )
+        db.add(policy)
+        db.commit()
+        return RedirectResponse("/", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/tax-appeal/start")
+def start_tax_appeal(request: Request):
+    home_id = request.session.get("home_id")
+    if not home_id:
+        return RedirectResponse("/onboarding", status_code=303)
+
+    db = SessionLocal()
+    try:
+        home = db.get(Home, home_id)
+        if home is None:
+            request.session.pop("home_id", None)
+            return RedirectResponse("/onboarding", status_code=303)
+
+        # MOCKED: there's no real county appeal system to file against here
+        # -- this just records that the homeowner chose to start one, the
+        # same way the rest of the app's external integrations are mocked.
+        db.add(
+            AgentLogEntry(
+                home_id=home.id,
+                agent_name="system",
+                tick=home.current_tick,
+                entry_type="tax_appeal_started",
+                content={
+                    "event": "tax_appeal_started",
+                    "description": "Homeowner started a property tax appeal from the dashboard.",
+                    "status": "submitted",
+                },
+            )
+        )
         db.commit()
         return RedirectResponse("/", status_code=303)
     finally:

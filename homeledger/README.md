@@ -117,6 +117,36 @@ own `entry_type` (`world_event`, `valuation_event`, `insurance_event`,
 Activity Feed. Click **Run Next Tick** ten times on a home with at least
 one piece of equipment on file to see the whole arc play out.
 
+### Flags get resolved, not just piled up
+
+The Equipment and Coverage agents can now call a `resolve_flag` tool
+(scoped to flags they raised themselves) to close one out once new
+evidence -- a repair record, an updated policy -- shows the issue it was
+tracking is actually addressed, instead of flags only ever accumulating.
+
+Separately, `app.seed.escalate_stale_flags()` runs before the agents on
+every tick: any open flag that's sat unresolved for 2+ ticks since it was
+raised gets escalated straight to `urgent` and logged as an `escalation`
+entry, whether or not an agent noticed. Escalated, still-open flags
+surface in a **Needs Attention** section at the top of the dashboard, above
+the historical ledger, so a stale issue doesn't just quietly sit in a
+table waiting to be scrolled past.
+
+### Tax appeal banner and testing the insurance flow
+
+If the latest `tax_appeal_event` recommends an appeal, that banner also
+shows in **Needs Attention** with a **Start Appeal** button (mocked --
+there's no real county appeal system behind it; it just logs that the
+homeowner started one and hides the banner).
+
+Insurance policies no longer require going through onboarding chat to
+test: the dashboard has a **Link Insurance Policy** form for a home with
+none on file, and a **Replace Policy** quick-form on an existing policy
+card (unlike onboarding's `link_policy` tool, which refuses a second
+policy, this route swaps it out) so the Coverage agent's gap-finding logic
+can be re-tested against a different mocked policy without redoing
+onboarding.
+
 ## Setup
 
 ```bash
