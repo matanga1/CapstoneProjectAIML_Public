@@ -22,9 +22,14 @@
         <h1>{{ home.address }}</h1>
         <div class="text-muted">Owner: {{ home.owner_name }} &middot; Zip {{ home.zip_code }}</div>
       </div>
-      <form action="/tick" method="post">
-        <button type="submit" class="btn btn-primary">Run Next Tick</button>
-      </form>
+      <div class="page-header-actions">
+        <form action="/tick" method="post">
+          <button type="submit" class="btn btn-primary">Run Next Tick</button>
+        </form>
+        <form action="/reset" method="post" onsubmit="return confirm('Reset the demo story back to tick 0? This clears flags, tasks, repair history, and the agent log for this home -- equipment and the insurance policy stay.');">
+          <button type="submit" class="btn btn-secondary">Reset Demo</button>
+        </form>
+      </div>
     </div>
 
     {% set open_flags = flags | selectattr("status.value", "equalto", "open") | list %}
