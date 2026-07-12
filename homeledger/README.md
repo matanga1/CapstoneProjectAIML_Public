@@ -219,6 +219,40 @@ A few things worth knowing before running it:
 - Covers all five agents: Equipment, Maintenance, Coverage, Orchestrator, and
   the interactive Onboarding agent (scripted multi-turn conversations).
 
+### Reading the report: pass rates and confusion matrices
+
+A single all-PASS run doesn't say much on its own -- it's one sample of a
+model that isn't perfectly deterministic. The report at the end of a run
+gives three levels of detail:
+
+1. **Per-scenario pass rate** -- e.g. `3/3 (100%)` -- across however many
+   `EVAL_TRIALS` you ran that scenario for.
+2. **Confusion matrices** for the three agents whose signature action is a
+   clean binary decision (Equipment and Coverage's `raise_flag`,
+   Maintenance's `write_maintenance_task`): TP/FP/TN/FN aggregated across
+   every trial of every scenario tagged `act`/`no_act` for that agent, plus
+   precision/recall/specificity/accuracy. This separates two failure modes
+   a flat pass rate hides -- a **false negative** (should have flagged a
+   real risk, didn't) is the dangerous failure for an insurance product; a
+   **false positive** (flagged something healthy) just costs trust. Each of
+   these three agents has 2 `act` scenarios and 2 `no_act` scenarios (not
+   just 1 of each), because repeating the *same* scenario N times measures
+   consistency on that one situation, not generalization across the class
+   -- getting a tighter confusion matrix means adding more scenario
+   *variants*, not just raising `EVAL_TRIALS` on the same handful.
+3. **Orchestrator and Onboarding** don't get a confusion matrix -- their
+   scenarios test multi-step task correctness ("did every pending nudge get
+   resolved," "did the conversation end with a linked policy"), not a
+   single accept/reject call, so a confusion matrix would be forcing a
+   shape that doesn't fit. They're reported as pass rates only.
+
+There's no fine-tuning happening anywhere in this project -- these agents
+are Claude called over the API with a system prompt and tool definitions,
+not a custom-trained model. The only two levers for "making an agent more
+accurate" are the system prompt and the tool descriptions/schemas; the
+workflow is: change one, rerun `eval_agents.py`, compare the confusion
+matrix and pass rates to before.
+
 ## Free demo hosting
 
 **Recommended: Render**, below. Hugging Face Spaces was the original plan

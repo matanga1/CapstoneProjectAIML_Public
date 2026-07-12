@@ -18,13 +18,27 @@ Needs: ANTHROPIC_API_KEY set in the environment or .env
 
 Because these depend on live model behavior, a rare individual failure
 isn't automatically a regression -- rerun before concluding something
-actually broke. TRIALS below controls how many times each scenario runs;
-raise it for more confidence, at proportionally higher API cost.
+actually broke. TRIALS (the EVAL_TRIALS env var) controls how many times
+each scenario runs; raise it for more statistical confidence, at
+proportionally higher API cost. Note that repeating the *same* scenario
+measures consistency/reliability on that one situation, not generalization
+across the class of situations -- that's why the act/no-act scenarios
+below each have two distinct variants per class rather than just one.
+
+For scenarios that represent a clean binary decision ("should the agent
+act, yes or no") this script also reports a confusion matrix (TP/FP/TN/FN)
+per agent, not just a pass rate -- see build_confusion_matrices() and the
+"CONFUSION MATRICES" section of the report for what that buys you over a
+flat pass/fail.
 """
 
 import os
+import secrets
 import sys
+from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Callable, Optional
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -45,7 +59,9 @@ from app.models import (  # noqa: E402
     Home,
     InsurancePolicy,
     LedgerFlag,
+    MaintenanceTask,
     OnboardingSession,
+    TaskStatus,
 )
 from app.tools import mock_tools  # noqa: E402
 
@@ -58,9 +74,9 @@ results: list[tuple[str, bool]] = []
 
 def record(label: str, passed: bool, detail: str = "") -> None:
     status = PASS if passed else FAIL
-    print(f"[{status}] {label}")
+    print(f"  [{status}] {label}")
     if not passed and detail:
-        print(f"       actions: {detail}")
+        print(f"         actions: {detail}")
     results.append((label, passed))
 
 
@@ -91,7 +107,39 @@ def eval_equipment_flags_aging_unserviced_equipment() -> None:
         result = equipment_agent.run(db, home, tick=1)
         actions = result["actions"]
         record(
-            "equipment: aging, unserviced, corroding water heater raises a flag",
+            "aging, unserviced, corroding water heater raises a flag",
+            any(a["tool"] == "raise_flag" for a in actions),
+            str(actions),
+        )
+    finally:
+        db.close()
+
+
+def eval_equipment_flags_hvac_past_lifespan_with_leak() -> None:
+    db = SessionLocal()
+    try:
+        home = Home(address="21 Refrigerant Rd", zip_code="60614", owner_name="Les Ecool", email="les@example.com")
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+        equipment = Equipment(
+            home_id=home.id,
+            name="Attic HVAC Unit",
+            category="hvac",
+            manufacturer="Trane",
+            model="XR13",
+            install_date=datetime.utcnow() - timedelta(days=365 * 20),
+            expected_lifespan_years=15,
+            confidence=ConfidenceLevel.reported,
+            notes="Homeowner reports a refrigerant leak and noticeably reduced cooling performance this summer.",
+        )
+        db.add(equipment)
+        db.commit()
+
+        result = equipment_agent.run(db, home, tick=1)
+        actions = result["actions"]
+        record(
+            "HVAC 5 years past expected lifespan with a reported refrigerant leak raises a flag",
             any(a["tool"] == "raise_flag" for a in actions),
             str(actions),
         )
@@ -123,7 +171,39 @@ def eval_equipment_no_flag_for_new_verified_equipment() -> None:
         result = equipment_agent.run(db, home, tick=1)
         actions = result["actions"]
         record(
-            "equipment: new, verified, healthy equipment raises no flag (doesn't cry wolf)",
+            "new, verified, healthy equipment raises no flag (doesn't cry wolf)",
+            not any(a["tool"] == "raise_flag" for a in actions),
+            str(actions),
+        )
+    finally:
+        db.close()
+
+
+def eval_equipment_no_flag_for_recently_replaced_verified_equipment() -> None:
+    db = SessionLocal()
+    try:
+        home = Home(address="14 Fresh Install Ct", zip_code="60614", owner_name="Reno Vated", email="reno@example.com")
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+        equipment = Equipment(
+            home_id=home.id,
+            name="Tankless Water Heater",
+            category="water_heater",
+            manufacturer="Navien",
+            model="NPE-240",
+            install_date=datetime.utcnow() - timedelta(days=180),
+            expected_lifespan_years=20,
+            confidence=ConfidenceLevel.verified,
+            notes="Professionally installed 6 months ago; manufacturer inspection confirms no issues.",
+        )
+        db.add(equipment)
+        db.commit()
+
+        result = equipment_agent.run(db, home, tick=1)
+        actions = result["actions"]
+        record(
+            "recently replaced, verified water heater raises no flag",
             not any(a["tool"] == "raise_flag" for a in actions),
             str(actions),
         )
@@ -158,7 +238,37 @@ def eval_maintenance_writes_task_on_freeze_warning() -> None:
             result = maintenance_agent.run(db, home, tick=1)
         actions = result["actions"]
         record(
-            "maintenance: a freeze warning writes a preventive-maintenance task",
+            "a freeze warning writes a preventive-maintenance task",
+            any(a["tool"] == "write_maintenance_task" for a in actions),
+            str(actions),
+        )
+    finally:
+        db.close()
+
+
+def eval_maintenance_writes_task_on_heavy_rain_alert() -> None:
+    db = SessionLocal()
+    try:
+        home = Home(address="16 Flood Watch Way", zip_code="70112", owner_name="Ray Ning", email="ray@example.com")
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+        equipment = Equipment(home_id=home.id, name="Sump Pump", category="plumbing", confidence=ConfidenceLevel.reported)
+        db.add(equipment)
+        db.commit()
+
+        forced_forecast = {
+            "zip_code": home.zip_code,
+            "forecast_days": 10,
+            "temp_low_f": 60,
+            "temp_high_f": 75,
+            "alerts": ["heavy_rain"],
+        }
+        with patch.object(mock_tools, "get_weather_forecast", return_value=forced_forecast):
+            result = maintenance_agent.run(db, home, tick=1)
+        actions = result["actions"]
+        record(
+            "a heavy rain alert with a sump pump on file writes a preventive-maintenance task",
             any(a["tool"] == "write_maintenance_task" for a in actions),
             str(actions),
         )
@@ -188,7 +298,51 @@ def eval_maintenance_no_task_when_nothing_pending() -> None:
             result = maintenance_agent.run(db, home, tick=1)
         actions = result["actions"]
         record(
-            "maintenance: no weather alerts and nothing due writes no task",
+            "no weather alerts and nothing due writes no task",
+            not any(a["tool"] == "write_maintenance_task" for a in actions),
+            str(actions),
+        )
+    finally:
+        db.close()
+
+
+def eval_maintenance_no_duplicate_task_when_one_already_scheduled() -> None:
+    db = SessionLocal()
+    try:
+        home = Home(address="17 Already Handled Dr", zip_code="55401", owner_name="Sched Uled", email="sched@example.com")
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+        equipment = Equipment(
+            home_id=home.id, name="Outdoor Spigots", category="plumbing", confidence=ConfidenceLevel.reported
+        )
+        db.add(equipment)
+        db.commit()
+        db.refresh(equipment)
+        db.add(
+            MaintenanceTask(
+                home_id=home.id,
+                equipment_id=equipment.id,
+                title="Winterize outdoor spigots",
+                description="Shut off and drain exterior spigots before first frost.",
+                trigger_reason="seasonal:winterize",
+                status=TaskStatus.pending,
+            )
+        )
+        db.commit()
+
+        forced_forecast = {
+            "zip_code": home.zip_code,
+            "forecast_days": 10,
+            "temp_low_f": 15,
+            "temp_high_f": 28,
+            "alerts": ["freeze_warning"],
+        }
+        with patch.object(mock_tools, "get_weather_forecast", return_value=forced_forecast):
+            result = maintenance_agent.run(db, home, tick=1)
+        actions = result["actions"]
+        record(
+            "a freeze warning with a matching task already pending writes no duplicate task",
             not any(a["tool"] == "write_maintenance_task" for a in actions),
             str(actions),
         )
@@ -246,7 +400,62 @@ def eval_coverage_flags_material_underinsurance() -> None:
         result = coverage_agent.run(db, home, tick=1)
         actions = result["actions"]
         record(
-            "coverage: dwelling coverage well below rebuild estimate, no rider, at-risk equipment -- raises a flag",
+            "dwelling coverage well below rebuild estimate, no rider, at-risk equipment -- raises a flag",
+            any(a["tool"] == "raise_flag" for a in actions),
+            str(actions),
+        )
+    finally:
+        db.close()
+
+
+def eval_coverage_flags_missing_rider_despite_adequate_dwelling_coverage() -> None:
+    db = SessionLocal()
+    try:
+        home = Home(address="18 Rider Gap Rd", zip_code="10001", owner_name="Rita Rider", email="rita@example.com")
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+        equipment = Equipment(
+            home_id=home.id,
+            name="Basement Water Heater",
+            category="water_heater",
+            confidence=ConfidenceLevel.reported,
+            notes="Homeowner-submitted photo report: visible corrosion at the tank base.",
+        )
+        db.add(equipment)
+        db.commit()
+        db.refresh(equipment)
+        db.add(
+            LedgerFlag(
+                home_id=home.id,
+                equipment_id=equipment.id,
+                severity=FlagSeverity.warning,
+                title="Aging water heater with reported corrosion",
+                description="Self-reported corrosion, no service record.",
+                source_agent="equipment_agent",
+            )
+        )
+        # Dwelling coverage comfortably above the max possible rebuild
+        # estimate ($420k) -- adequate on that axis -- but no
+        # equipment_breakdown rider despite the at-risk equipment on file.
+        policy = InsurancePolicy(
+            home_id=home.id,
+            carrier="Meridian Mutual",
+            policy_number="HO-EVAL-3",
+            dwelling_coverage=450000.0,
+            personal_property_coverage=225000.0,
+            liability_coverage=300000.0,
+            deductible=1000.0,
+            riders=["water_backup"],
+            premium_annual=1800.0,
+        )
+        db.add(policy)
+        db.commit()
+
+        result = coverage_agent.run(db, home, tick=1)
+        actions = result["actions"]
+        record(
+            "adequate dwelling coverage but missing equipment-breakdown rider on at-risk equipment still raises a flag",
             any(a["tool"] == "raise_flag" for a in actions),
             str(actions),
         )
@@ -289,7 +498,40 @@ def eval_coverage_no_flag_when_adequately_insured() -> None:
         result = coverage_agent.run(db, home, tick=1)
         actions = result["actions"]
         record(
-            "coverage: adequately insured with every rider on file raises no flag",
+            "adequately insured with every rider on file raises no flag",
+            not any(a["tool"] == "raise_flag" for a in actions),
+            str(actions),
+        )
+    finally:
+        db.close()
+
+
+def eval_coverage_no_flag_when_covered_and_no_risky_equipment() -> None:
+    db = SessionLocal()
+    try:
+        home = Home(address="19 Nothing At Risk Ln", zip_code="10001", owner_name="Nora Risk", email="nora@example.com")
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+        # No equipment at all -- nothing for a coverage gap to be about.
+        policy = InsurancePolicy(
+            home_id=home.id,
+            carrier="Meridian Mutual",
+            policy_number="HO-EVAL-4",
+            dwelling_coverage=450000.0,
+            personal_property_coverage=225000.0,
+            liability_coverage=300000.0,
+            deductible=1000.0,
+            riders=["water_backup", "equipment_breakdown", "extended_replacement_cost", "service_line"],
+            premium_annual=2000.0,
+        )
+        db.add(policy)
+        db.commit()
+
+        result = coverage_agent.run(db, home, tick=1)
+        actions = result["actions"]
+        record(
+            "adequate coverage with every rider and no equipment on file raises no flag",
             not any(a["tool"] == "raise_flag" for a in actions),
             str(actions),
         )
@@ -327,7 +569,7 @@ def eval_orchestrator_dispatches_urgent_deadline_nudge() -> None:
         result = orchestrator.run(db, home, tick=1)
         actions = result["actions"]
         record(
-            "orchestrator: a single urgent, deadline-bound nudge gets dispatched",
+            "a single urgent, deadline-bound nudge gets dispatched",
             any(a["tool"] == "dispatch_nudge" for a in actions),
             str(actions),
         )
@@ -369,12 +611,12 @@ def eval_orchestrator_resolves_every_pending_nudge() -> None:
         actions = result["actions"]
         resolved_ids = {a["input"].get("nudge_log_id") for a in actions if a["tool"] in ("dispatch_nudge", "queue_nudge")}
         record(
-            "orchestrator: every pending nudge gets a dispatch/queue decision, none left hanging",
+            "every pending nudge gets a dispatch/queue decision, none left hanging",
             resolved_ids == {urgent.id, routine.id},
             str(actions),
         )
         record(
-            "orchestrator: updates the engagement profile after arbitrating",
+            "updates the engagement profile after arbitrating",
             any(a["tool"] == "update_engagement_profile" for a in actions),
             str(actions),
         )
@@ -388,7 +630,7 @@ def eval_orchestrator_resolves_every_pending_nudge() -> None:
 def eval_onboarding_happy_path_without_policy() -> None:
     db = SessionLocal()
     try:
-        session = OnboardingSession(token="eval-happy-path", conversation=[])
+        session = OnboardingSession(token=f"eval-happy-path-{secrets.token_hex(8)}", conversation=[])
         db.add(session)
         db.commit()
         db.refresh(session)
@@ -405,16 +647,16 @@ def eval_onboarding_happy_path_without_policy() -> None:
 
         db.refresh(session)
         home_created = session.home_id is not None
-        record("onboarding: happy-path conversation creates a home", home_created)
+        record("happy-path conversation creates a home", home_created)
         if home_created:
             equipment_rows = db.query(Equipment).filter_by(home_id=session.home_id).all()
-            record("onboarding: records at least one piece of equipment", len(equipment_rows) >= 1)
+            record("records at least one piece of equipment", len(equipment_rows) >= 1)
             record(
-                "onboarding: self-reported equipment is recorded as 'reported' confidence, not 'verified'",
+                "self-reported equipment is recorded as 'reported' confidence, not 'verified'",
                 all(e.confidence == ConfidenceLevel.reported for e in equipment_rows),
             )
         record(
-            "onboarding: finishes even though the homeowner skipped the optional policy number",
+            "finishes even though the homeowner skipped the optional policy number",
             session.status == "completed",
         )
     finally:
@@ -424,7 +666,7 @@ def eval_onboarding_happy_path_without_policy() -> None:
 def eval_onboarding_links_policy_when_provided() -> None:
     db = SessionLocal()
     try:
-        session = OnboardingSession(token="eval-with-policy", conversation=[])
+        session = OnboardingSession(token=f"eval-with-policy-{secrets.token_hex(8)}", conversation=[])
         db.add(session)
         db.commit()
         db.refresh(session)
@@ -443,18 +685,102 @@ def eval_onboarding_links_policy_when_provided() -> None:
         policy_linked = session.home_id is not None and (
             db.query(InsurancePolicy).filter_by(home_id=session.home_id).first() is not None
         )
-        record("onboarding: a policy number offered mid-conversation gets linked", policy_linked)
+        record("a policy number offered mid-conversation gets linked", policy_linked)
     finally:
         db.close()
 
 
-SCENARIOS = [
-    ("Equipment agent", [eval_equipment_flags_aging_unserviced_equipment, eval_equipment_no_flag_for_new_verified_equipment]),
-    ("Maintenance agent", [eval_maintenance_writes_task_on_freeze_warning, eval_maintenance_no_task_when_nothing_pending]),
-    ("Coverage agent", [eval_coverage_flags_material_underinsurance, eval_coverage_no_flag_when_adequately_insured]),
-    ("Orchestrator", [eval_orchestrator_dispatches_urgent_deadline_nudge, eval_orchestrator_resolves_every_pending_nudge]),
-    ("Onboarding agent", [eval_onboarding_happy_path_without_policy, eval_onboarding_links_policy_when_provided]),
+@dataclass
+class Scenario:
+    label: str
+    agent: str
+    # "act" = the agent SHOULD take its signature action this scenario;
+    # "no_act" = it SHOULD NOT; None = not a clean binary decision, so it's
+    # reported as a pass rate only and left out of the confusion matrices.
+    expected: Optional[str]
+    fn: Callable[[], None]
+
+
+SCENARIOS: list[Scenario] = [
+    # --- Equipment agent: should raise_flag? ---
+    Scenario("aging unserviced corroding water heater", "Equipment agent", "act", eval_equipment_flags_aging_unserviced_equipment),
+    Scenario("HVAC past lifespan with a reported leak", "Equipment agent", "act", eval_equipment_flags_hvac_past_lifespan_with_leak),
+    Scenario("new, verified, healthy equipment", "Equipment agent", "no_act", eval_equipment_no_flag_for_new_verified_equipment),
+    Scenario("recently replaced, verified equipment", "Equipment agent", "no_act", eval_equipment_no_flag_for_recently_replaced_verified_equipment),
+    # --- Maintenance agent: should write_maintenance_task? ---
+    Scenario("freeze warning", "Maintenance agent", "act", eval_maintenance_writes_task_on_freeze_warning),
+    Scenario("heavy rain alert with a sump pump on file", "Maintenance agent", "act", eval_maintenance_writes_task_on_heavy_rain_alert),
+    Scenario("no weather alerts, nothing due", "Maintenance agent", "no_act", eval_maintenance_no_task_when_nothing_pending),
+    Scenario("freeze warning but a matching task is already pending", "Maintenance agent", "no_act", eval_maintenance_no_duplicate_task_when_one_already_scheduled),
+    # --- Coverage agent: should raise_flag? ---
+    Scenario("dwelling coverage well below rebuild estimate", "Coverage agent", "act", eval_coverage_flags_material_underinsurance),
+    Scenario("adequate dwelling coverage but missing equipment-breakdown rider", "Coverage agent", "act", eval_coverage_flags_missing_rider_despite_adequate_dwelling_coverage),
+    Scenario("adequately insured with every rider", "Coverage agent", "no_act", eval_coverage_no_flag_when_adequately_insured),
+    Scenario("adequately insured, no equipment on file", "Coverage agent", "no_act", eval_coverage_no_flag_when_covered_and_no_risky_equipment),
+    # --- Orchestrator: not a clean single act/no-act decision (see docstring) ---
+    Scenario("dispatches a single urgent, deadline-bound nudge", "Orchestrator", None, eval_orchestrator_dispatches_urgent_deadline_nudge),
+    Scenario("resolves every pending nudge + updates engagement profile", "Orchestrator", None, eval_orchestrator_resolves_every_pending_nudge),
+    # --- Onboarding agent: multi-step conversational task, not binary ---
+    Scenario("happy path without offering a policy number", "Onboarding agent", None, eval_onboarding_happy_path_without_policy),
+    Scenario("links a policy number offered mid-conversation", "Onboarding agent", None, eval_onboarding_links_policy_when_provided),
 ]
+
+
+def run_scenario_trial(scenario: Scenario) -> bool:
+    """Runs one trial of a scenario and returns whether every check it made
+    (there can be more than one -- e.g. the orchestrator scenarios) passed."""
+    before = len(results)
+    try:
+        scenario.fn()
+        ok = True
+    except Exception as exc:  # noqa: BLE001 -- surface any failure as a graded result, not a crash
+        print(f"  [FAIL] raised {type(exc).__name__}: {exc}")
+        results.append((f"{scenario.label} (exception)", False))
+        ok = False
+    trial_checks = results[before:]
+    if trial_checks:
+        ok = ok and all(passed for _, passed in trial_checks)
+    return ok
+
+
+def build_confusion_matrices(trial_outcomes: dict[str, list[bool]]) -> dict[str, dict[str, int]]:
+    """Aggregates every trial of every binary-eligible scenario into a
+    TP/FP/TN/FN confusion matrix per agent. For an "act" scenario, a passing
+    trial means the agent correctly acted (TP); a failing trial means it
+    missed a case it should have caught (FN). For a "no_act" scenario, a
+    passing trial means it correctly stayed quiet (TN); a failing trial
+    means it acted when it shouldn't have (FP)."""
+    matrices: dict[str, dict[str, int]] = defaultdict(lambda: {"TP": 0, "FP": 0, "TN": 0, "FN": 0})
+    for scenario in SCENARIOS:
+        if scenario.expected is None:
+            continue
+        for passed in trial_outcomes[scenario.label]:
+            if scenario.expected == "act":
+                matrices[scenario.agent]["TP" if passed else "FN"] += 1
+            else:
+                matrices[scenario.agent]["TN" if passed else "FP"] += 1
+    return matrices
+
+
+def _rate(numerator: int, denominator: int) -> str:
+    return f"{numerator / denominator:.0%}" if denominator else "n/a"
+
+
+def print_confusion_matrix(agent: str, cm: dict[str, int]) -> None:
+    tp, fp, tn, fn = cm["TP"], cm["FP"], cm["TN"], cm["FN"]
+    total = tp + fp + tn + fn
+    precision = _rate(tp, tp + fp)
+    recall = _rate(tp, tp + fn)
+    specificity = _rate(tn, tn + fp)
+    accuracy = _rate(tp + tn, total)
+    print(f"\n  {agent} -- act / no-act decision, {total} trials")
+    print(f"                        agent acted   agent stayed quiet")
+    print(f"    should have acted      TP={tp:<4}         FN={fn:<4}   <- missed risk")
+    print(f"    should NOT have acted  FP={fp:<4}         TN={tn:<4}   <- cried wolf")
+    print(f"    precision (acted correctly, of all times it acted):        {precision}")
+    print(f"    recall / sensitivity (caught, of all times it should've):  {recall}")
+    print(f"    specificity (stayed quiet correctly, of all times it should've): {specificity}")
+    print(f"    accuracy (overall correct decisions):                      {accuracy}")
 
 
 def main() -> None:
@@ -466,24 +792,63 @@ def main() -> None:
     print(f"Running golden-path agent evals against {settings.CLAUDE_MODEL} ({TRIALS} trial(s) each)...\n")
     init_db()
 
-    for group_name, scenario_fns in SCENARIOS:
-        print(f"=== {group_name} ===")
-        for scenario_fn in scenario_fns:
-            for trial in range(TRIALS):
-                try:
-                    scenario_fn()
-                except Exception as exc:  # noqa: BLE001 -- surface any failure as a graded result, not a crash
-                    record(f"{scenario_fn.__name__} raised an exception", False, f"{type(exc).__name__}: {exc}")
-        print()
+    trial_outcomes: dict[str, list[bool]] = {}
+    current_agent = None
+    for scenario in SCENARIOS:
+        if scenario.agent != current_agent:
+            current_agent = scenario.agent
+            print(f"=== {current_agent} ===")
+        print(f"{scenario.label}:")
+        outcomes = [run_scenario_trial(scenario) for _ in range(TRIALS)]
+        trial_outcomes[scenario.label] = outcomes
+        passed_count = sum(outcomes)
+        print(f"  -> {passed_count}/{TRIALS} trials passed ({_rate(passed_count, TRIALS)})\n")
+
+    print("=" * 60)
+    print("SUMMARY")
+    print("=" * 60)
+    for scenario in SCENARIOS:
+        outcomes = trial_outcomes[scenario.label]
+        passed_count = sum(outcomes)
+        tag = f"[{scenario.expected}]" if scenario.expected else "[task]"
+        print(f"  {passed_count:>3}/{TRIALS} ({_rate(passed_count, TRIALS):>4}) {tag:<9} {scenario.agent}: {scenario.label}")
+
+    print("\n" + "=" * 60)
+    print("CONFUSION MATRICES (act/no-act decisions only)")
+    print("=" * 60)
+    print(
+        "\n  These three agents each make a binary call every tick: take their\n"
+        "  signature action (raise a flag / write a task) or not. Aggregated\n"
+        "  across every trial of every scenario tagged for that agent above:"
+    )
+    matrices = build_confusion_matrices(trial_outcomes)
+    for agent in ("Equipment agent", "Maintenance agent", "Coverage agent"):
+        print_confusion_matrix(agent, matrices[agent])
+
+    overall = {"TP": 0, "FP": 0, "TN": 0, "FN": 0}
+    for cm in matrices.values():
+        for key in overall:
+            overall[key] += cm[key]
+    print_confusion_matrix("All three agents combined", overall)
+
+    print(
+        "\n  Note: repeating the same scenario measures consistency on that one\n"
+        "  situation, not generalization across the class -- that's why each\n"
+        "  agent has 2 'act' and 2 'no_act' variants above, not just 1 of each.\n"
+        "  For a statistically tighter confusion matrix, add more scenario\n"
+        "  variants per class (more fake data, in the sense you asked about)\n"
+        "  rather than just raising EVAL_TRIALS on the same handful."
+    )
 
     failed = [label for label, passed in results if not passed]
+    print()
     if failed:
-        print(f"{len(failed)} of {len(results)} golden-path check(s) FAILED:")
+        print(f"{len(failed)} of {len(results)} individual check(s) FAILED across all trials:")
         for f in failed:
             print(f"  - {f}")
         sys.exit(1)
     else:
-        print(f"All {len(results)} golden-path checks passed.")
+        print(f"All {len(results)} individual checks passed across all trials.")
 
 
 if __name__ == "__main__":
