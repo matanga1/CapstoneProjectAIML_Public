@@ -257,10 +257,17 @@ in the report:
   do if a homeowner refuses one) rather than a bug in the code.
 
 Most of these still slot into the same confusion-matrix machinery as the
-golden-path scenarios (most are just more `act`/`no_act` variants,
-strengthening the matrix rather than sitting outside it); the adversarial
-and Orchestrator/Onboarding stress cases are pass-rate-only for the same
-reason the original Orchestrator/Onboarding scenarios are.
+golden-path scenarios -- most are just more `act`/`no_act` variants,
+strengthening the matrix rather than sitting outside it. A scenario is
+pass-rate-only (`expected=None`, left out of the confusion matrix) when it
+doesn't reduce to a single accept/reject call: the Orchestrator and
+Onboarding stress/adversarial cases (multi-step tasks to begin with), and
+the two fuzzy-duplicate-avoidance scenarios (Equipment, Coverage) --
+"doesn't get duplicated" can genuinely be satisfied either by taking no
+action *or* by resolving the old flag and raising a more specific one, so
+asserting on whether `raise_flag` was called at all doesn't distinguish a
+real duplicate from a legitimate refinement. Those two instead assert on
+the net open-flag count for the equipment/topic in question.
 
 ### Reading the report: pass rates and confusion matrices
 
