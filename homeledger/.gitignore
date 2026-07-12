@@ -3,4 +3,5 @@ __pycache__/
 venv/
 .env
 data/*.db
+data/eval_results_history.jsonl
 .pytest_cache/

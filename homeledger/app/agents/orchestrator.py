@@ -68,8 +68,8 @@ def build_perception(db: Session, home, tick: int) -> dict:
 def build_tools(home, tick: int) -> list[Tool]:
     def _update_nudge_status(db, nudge_log_id: int, status: str, reason: str) -> dict:
         entry = db.get(AgentLogEntry, nudge_log_id)
-        if entry is None or entry.entry_type != "nudge":
-            return {"error": f"no nudge log entry with id {nudge_log_id}"}
+        if entry is None or entry.entry_type != "nudge" or entry.home_id != home.id:
+            return {"error": f"no nudge log entry with id {nudge_log_id} for this home"}
         content = dict(entry.content or {})
         content["status"] = status
         content["orchestrator_reason"] = reason

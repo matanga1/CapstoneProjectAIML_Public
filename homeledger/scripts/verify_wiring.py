@@ -367,6 +367,32 @@ def main():
 
     o_tools = {t.name: t for t in orchestrator.build_tools(home, tick)}
 
+    other_home_nudge = AgentLogEntry(
+        home_id=onboarded_home.id,
+        agent_name="equipment_agent",
+        tick=1,
+        entry_type="nudge",
+        content={"message": "A nudge belonging to a different home.", "urgency": "low", "status": "pending"},
+    )
+    db.add(other_home_nudge)
+    db.commit()
+    db.refresh(other_home_nudge)
+    cross_home_dispatch_result = execute_tool(
+        o_tools["dispatch_nudge"],
+        db,
+        home.id,
+        {"nudge_log_id": other_home_nudge.id, "reason": "Attempting to dispatch a nudge belonging to a different home."},
+    )
+    check(
+        "dispatch_nudge refuses to touch a nudge belonging to a different home",
+        "error" in cross_home_dispatch_result,
+    )
+    db.refresh(other_home_nudge)
+    check(
+        "the other home's nudge was left untouched",
+        other_home_nudge.content["status"] == "pending",
+    )
+
     dispatch_result = execute_tool(
         o_tools["dispatch_nudge"],
         db,
