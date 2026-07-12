@@ -167,6 +167,44 @@ def run_tick(request: Request):
         db.close()
 
 
+@app.post("/reset")
+def reset_demo(request: Request):
+    """Replays the demo story from scratch: wipes everything a tick
+    generates (flags, maintenance tasks, repair history, the agent log, the
+    engagement profile) and resets the tick counter and valuation, but
+    keeps the home, its equipment, and its insurance policy so there's no
+    need to re-onboard just to compare runs."""
+    home_id = request.session.get("home_id")
+    if not home_id:
+        return RedirectResponse("/onboarding", status_code=303)
+
+    db = SessionLocal()
+    try:
+        home = db.get(Home, home_id)
+        if home is None:
+            request.session.pop("home_id", None)
+            return RedirectResponse("/onboarding", status_code=303)
+
+        equipment_ids = [e.id for e in db.query(Equipment.id).filter_by(home_id=home.id).all()]
+        if equipment_ids:
+            db.query(RepairRecord).filter(RepairRecord.equipment_id.in_(equipment_ids)).delete(
+                synchronize_session=False
+            )
+        db.query(LedgerFlag).filter_by(home_id=home.id).delete(synchronize_session=False)
+        db.query(MaintenanceTask).filter_by(home_id=home.id).delete(synchronize_session=False)
+        db.query(AgentLogEntry).filter_by(home_id=home.id).delete(synchronize_session=False)
+        db.query(EngagementProfile).filter_by(home_id=home.id).delete(synchronize_session=False)
+
+        home.current_tick = 0
+        home.estimated_value = None
+        home.last_valuation_note = None
+        db.add(home)
+        db.commit()
+        return RedirectResponse("/", status_code=303)
+    finally:
+        db.close()
+
+
 @app.post("/equipment")
 def add_equipment(
     request: Request,
