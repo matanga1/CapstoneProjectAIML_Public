@@ -49,7 +49,7 @@ from app.models import (  # noqa: E402
 )
 from app.tools import mock_tools  # noqa: E402
 
-TRIALS = 1
+TRIALS = int(os.environ.get("EVAL_TRIALS", "1"))
 
 PASS = "PASS"
 FAIL = "FAIL"
