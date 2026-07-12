@@ -1,0 +1,47 @@
+name: HomeLedger Agent Evals
+
+# Manual-only: runs scripts/eval_agents.py, which makes real, billed Claude
+# API calls to check whether each agent still picks the right tool for a
+# given scenario. No push/pull_request triggers on purpose -- this must
+# never run automatically, or every commit would rack up API charges.
+# Trigger it by hand from this repo's Actions tab whenever you want to
+# sanity-check agent judgment after a prompt or tool change.
+#
+# Requires a secret named ANTHROPIC_API_KEY in this repo's Settings ->
+# Secrets and variables -> Actions (same key you set on Render).
+
+on:
+  workflow_dispatch:
+    inputs:
+      trials:
+        description: "How many times to run each scenario (higher = more confidence, more API cost)"
+        required: false
+        default: "1"
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: homeledger
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run golden-path agent evals
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          EVAL_TRIALS: ${{ github.event.inputs.trials }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error::ANTHROPIC_API_KEY secret is not set. Add it under this repo's Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          python scripts/eval_agents.py

@@ -157,19 +157,32 @@ not; a policy with dwelling coverage well under the rebuild estimate and no
 equipment-breakdown rider should raise a coverage gap; an urgent,
 deadline-bound nudge should get dispatched, not queued.
 
+**Locally:**
+
 ```bash
 cd homeledger
 # ANTHROPIC_API_KEY must be set -- this makes real, billed Claude API calls
 python scripts/eval_agents.py
+# optional: run each scenario more than once for more confidence
+EVAL_TRIALS=3 python scripts/eval_agents.py
 ```
+
+**From GitHub, no terminal needed:** `.github/workflows/homeledger-evals.yml`
+is a manual-only Actions workflow (no push/pull_request trigger, so it can
+never fire automatically and rack up API charges). One-time setup: add a
+repo secret named `ANTHROPIC_API_KEY` (Settings -> Secrets and variables ->
+Actions -- the same key you set on Render). After that, go to this repo's
+**Actions** tab -> **HomeLedger Agent Evals** -> **Run workflow**, optionally
+set how many trials per scenario, and read the pass/fail output in the log.
 
 A few things worth knowing before running it:
 
 - **It costs money and isn't fully deterministic.** Unlike `verify_wiring.py`,
   these are live model calls -- a rare individual `[FAIL]` isn't automatically
-  a regression; rerun before concluding something actually broke. The
-  `TRIALS` constant at the top controls how many times each scenario runs,
-  for more confidence at proportionally higher cost.
+  a regression; rerun before concluding something actually broke. `TRIALS`
+  (the `EVAL_TRIALS` env var, or the `trials` input on the Actions workflow)
+  controls how many times each scenario runs, for more confidence at
+  proportionally higher cost.
 - **Assertions check which tool got called, not exact wording** (e.g. "did
   `raise_flag` get called," not "does the message say X") -- asserting on
   exact text would be brittle against ordinary, harmless model variance.
