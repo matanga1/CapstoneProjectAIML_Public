@@ -4,8 +4,20 @@ from typing import Optional
 from sqlalchemy.orm import Session
 
 from app.db import SessionLocal, init_db
-from app.models import AgentLogEntry, ConfidenceLevel, Equipment, Home, InsurancePolicy, RepairRecord
+from app.models import (
+    AgentLogEntry,
+    ConfidenceLevel,
+    Equipment,
+    FlagSeverity,
+    FlagStatus,
+    Home,
+    InsurancePolicy,
+    LedgerFlag,
+    RepairRecord,
+)
 from app.tools import mock_tools
+
+STALE_AFTER_TICKS = 2
 
 DEMO_ADDRESS = "142 Maple Grove Ct, Springfield, IL"
 DEMO_ZIP = "62704"
@@ -175,6 +187,49 @@ _WORLD_EVENTS = {
     7: _tick7_tax_appeal,
     9: _tick9_appliance_lead,
 }
+
+
+def escalate_stale_flags(db: Session, home: Home, tick: int) -> None:
+    """Deterministic system-level check, no Claude call: any open flag that
+    has sat unresolved for STALE_AFTER_TICKS or more ticks since it was
+    raised gets escalated toward 'urgent' and logged, so a flag an agent
+    didn't circle back on doesn't just sit quietly forever. Runs before the
+    agents each tick so their perception already reflects the escalation."""
+    stale_flags = db.query(LedgerFlag).filter_by(home_id=home.id, status=FlagStatus.open, escalated=False).all()
+    for flag in stale_flags:
+        if flag.tick_raised is None:
+            continue
+        ticks_open = tick - flag.tick_raised
+        if ticks_open < STALE_AFTER_TICKS:
+            continue
+
+        previous_severity = flag.severity
+        flag.severity = FlagSeverity.urgent
+        flag.escalated = True
+        db.add(flag)
+        db.commit()
+
+        db.add(
+            AgentLogEntry(
+                home_id=home.id,
+                agent_name="system",
+                tick=tick,
+                entry_type="escalation",
+                content={
+                    "event": "flag_escalated",
+                    "flag_id": flag.id,
+                    "title": flag.title,
+                    "ticks_open": ticks_open,
+                    "previous_severity": previous_severity.value,
+                    "new_severity": flag.severity.value,
+                    "description": (
+                        f"'{flag.title}' has been open for {ticks_open} ticks with no resolving "
+                        "action -- escalated to urgent."
+                    ),
+                },
+            )
+        )
+        db.commit()
 
 
 def inject_tick_world_event(db: Session, home: Home, tick: int) -> None:

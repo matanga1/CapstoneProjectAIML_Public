@@ -1,7 +1,7 @@
 import enum
 from datetime import datetime
 
-from sqlalchemy import JSON, Column, DateTime, Enum, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, Boolean, Column, DateTime, Enum, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import relationship
 
 from app.db import Base
@@ -121,6 +121,8 @@ class LedgerFlag(Base):
     description = Column(Text, nullable=True)
     source_agent = Column(String(60), nullable=False)
     status = Column(Enum(FlagStatus), nullable=False, default=FlagStatus.open)
+    tick_raised = Column(Integer, nullable=True)
+    escalated = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
     resolved_at = Column(DateTime, nullable=True)
 

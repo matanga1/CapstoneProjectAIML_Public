@@ -27,6 +27,41 @@
       </form>
     </div>
 
+    {% set escalated_flags = flags | selectattr("escalated") | selectattr("status.value", "equalto", "open") | list %}
+    {% if escalated_flags or (tax_appeal and tax_appeal.appeal_recommended and not appeal_started) %}
+    <div class="attention-section">
+      <h2>Needs Attention</h2>
+      {% for f in escalated_flags %}
+      <div class="callout callout-danger">
+        <div>
+          <strong>{{ f.title }}</strong>
+          <div class="small mt-2">
+            {{ f.description }}
+            {% if f.tick_raised is not none %}
+            &middot; open {{ home.current_tick - f.tick_raised }} ticks with no resolving action
+            {% endif %}
+          </div>
+        </div>
+      </div>
+      {% endfor %}
+      {% if tax_appeal and tax_appeal.appeal_recommended and not appeal_started %}
+      <div class="callout callout-info">
+        <div>
+          <strong>Property tax appeal may be worth filing</strong>
+          <div class="small mt-2">
+            County assessment ${{ "{:,.0f}".format(tax_appeal.assessed_value) }} vs. an estimated market value of
+            ${{ "{:,.0f}".format(tax_appeal.market_value_estimate) }} -- appealing could save roughly
+            ${{ "{:,.0f}".format(tax_appeal.potential_annual_savings) }}/year.
+          </div>
+          <form action="/tax-appeal/start" method="post" class="mt-2">
+            <button type="submit" class="btn btn-primary">Start Appeal</button>
+          </form>
+        </div>
+      </div>
+      {% endif %}
+    </div>
+    {% endif %}
+
     <div class="layout">
       <div class="ledger-column">
         <h2>Contact Info</h2>
@@ -138,9 +173,23 @@
             <div class="text-muted mt-2">${{ "{:,.0f}".format(insurance_policy.premium_annual) }}/year</div>
             {% endif %}
           </div>
+          <form action="/insurance/link" method="post" class="quick-form mt-2">
+            <input type="text" name="policy_number" placeholder="Policy number to replace with (testing)" required>
+            <button type="submit" class="btn btn-secondary">Replace Policy</button>
+          </form>
         </div>
         {% else %}
         <p class="text-muted">No insurance policy on file yet.</p>
+        <div class="card">
+          <div class="card-header"><h3>Link Insurance Policy</h3></div>
+          <form action="/insurance/link" method="post" class="quick-form">
+            <input type="text" name="policy_number" placeholder="Policy number, e.g. HO-3-TEST-001" required>
+            <button type="submit" class="btn btn-primary">Link Policy</button>
+          </form>
+          <p class="text-muted small mt-2">
+            Looks up mocked policy details from the policy number, same as onboarding -- any value works for testing.
+          </p>
+        </div>
         {% endif %}
 
         <h2>Ledger Flags</h2>
@@ -153,7 +202,10 @@
               <td><span class="badge {{ 'badge-danger' if f.severity.value == 'urgent' else ('badge-warning' if f.severity.value == 'warning' else 'badge-secondary') }}">{{ f.severity.value }}</span></td>
               <td>{{ f.title }}</td>
               <td>{{ f.source_agent }}</td>
-              <td>{{ f.status.value }}</td>
+              <td>
+                {{ f.status.value }}
+                {% if f.escalated %}<span class="badge badge-danger">escalated</span>{% endif %}
+              </td>
               <td>{{ f.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
             </tr>
             {% endfor %}

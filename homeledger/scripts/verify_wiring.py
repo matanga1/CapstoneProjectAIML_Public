@@ -26,6 +26,7 @@ from app.models import (  # noqa: E402
     AgentLogEntry,
     EngagementProfile,
     Equipment,
+    FlagSeverity,
     FlagStatus,
     Home,
     InsurancePolicy,
@@ -34,7 +35,7 @@ from app.models import (  # noqa: E402
     OnboardingSession,
     RepairRecord,
 )
-from app.seed import inject_tick_world_event, seed  # noqa: E402
+from app.seed import escalate_stale_flags, inject_tick_world_event, seed  # noqa: E402
 
 PASS = "PASS"
 FAIL = "FAIL"
@@ -421,6 +422,95 @@ def main():
         "update_engagement_profile wrote/updated the EngagementProfile row",
         profile is not None and profile.preferred_channel == "sms" and profile.last_updated_tick == tick,
     )
+
+    # --- resolve_flag: an agent can close a flag it raised once new evidence arrives ---
+    # `tools` was built back at tick 1 and never rebuilt, so its handlers are
+    # still closed over tick=1 -- rebuild against the current tick so flags
+    # raised from here on correctly record which tick they were raised on.
+    tools = {t.name: t for t in equipment_agent.build_tools(home, tick)}
+    equipment_flag_result = execute_tool(
+        tools["raise_flag"],
+        db,
+        home.id,
+        {
+            "equipment_id": equipment.id,
+            "severity": "warning",
+            "title": "Resolve-flag test flag",
+            "description": "A flag dedicated to testing resolve_flag, separate from the earlier aging-equipment flag.",
+        },
+    )
+    resolvable_flag_id = equipment_flag_result["flag_id"]
+
+    cross_agent_resolve_result = execute_tool(
+        c_tools["resolve_flag"], db, home.id, {"flag_id": resolvable_flag_id, "reason": "Wrong agent trying to resolve this."}
+    )
+    check(
+        "resolve_flag refuses to resolve a flag raised by a different agent",
+        "error" in cross_agent_resolve_result,
+    )
+
+    resolve_result = execute_tool(
+        tools["resolve_flag"],
+        db,
+        home.id,
+        {"flag_id": resolvable_flag_id, "reason": "Homeowner had it professionally serviced; no longer at risk."},
+    )
+    resolved_flag = db.get(LedgerFlag, resolvable_flag_id)
+    check(
+        "resolve_flag closes out a flag the same agent raised",
+        resolve_result["status"] == "resolved"
+        and resolved_flag.status == FlagStatus.resolved
+        and resolved_flag.resolved_at is not None,
+    )
+
+    # --- escalate_stale_flags: a flag open too long gets escalated automatically ---
+    stale_flag_result = execute_tool(
+        tools["raise_flag"],
+        db,
+        home.id,
+        {
+            "equipment_id": equipment.id,
+            "severity": "info",
+            "title": "Escalation test flag",
+            "description": "Raised at tick 2, should escalate once enough ticks pass with no resolution.",
+        },
+    )
+    stale_flag_id = stale_flag_result["flag_id"]
+    stale_flag = db.get(LedgerFlag, stale_flag_id)
+    check("a freshly raised flag records which tick it was raised on", stale_flag.tick_raised == tick)
+
+    escalate_stale_flags(db, home, tick)
+    db.refresh(stale_flag)
+    check(
+        "escalate_stale_flags leaves a too-recent flag alone",
+        stale_flag.escalated is False and stale_flag.severity == FlagSeverity.info,
+    )
+
+    later_tick = tick + 2
+    escalate_stale_flags(db, home, later_tick)
+    db.refresh(stale_flag)
+    check(
+        "escalate_stale_flags escalates a flag open >= 2 ticks with no resolution",
+        stale_flag.escalated is True and stale_flag.severity == FlagSeverity.urgent,
+    )
+    escalation_entries = db.query(AgentLogEntry).filter_by(home_id=home.id, entry_type="escalation").all()
+    check(
+        "escalate_stale_flags logged an escalation AgentLogEntry for this flag",
+        any(e.tick == later_tick and e.content.get("flag_id") == stale_flag_id for e in escalation_entries),
+    )
+
+    # Note: the original tick-1 aging-equipment flag (still open, never
+    # resolved) also crosses the staleness threshold by this point and gets
+    # its own escalation entry -- that's correct behavior, not a bug, so
+    # this check counts entries for *this* flag specifically rather than
+    # asserting a total of exactly one escalation for the whole home.
+    escalate_stale_flags(db, home, later_tick + 1)
+    escalations_for_this_flag = [
+        e
+        for e in db.query(AgentLogEntry).filter_by(home_id=home.id, entry_type="escalation").all()
+        if e.content.get("flag_id") == stale_flag_id
+    ]
+    check("escalate_stale_flags doesn't re-escalate an already-escalated flag", len(escalations_for_this_flag) == 1)
 
     # --- orchestrator no-ops cleanly when there's nothing pending ---
     empty_run_result = orchestrator.run(db, home, tick)

@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from sqlalchemy.orm import Session
 
 from app.agents.base import Tool, run_agent_loop
@@ -20,9 +22,13 @@ orchestrator has learned about how often and how urgently this homeowner tolerat
 Use your tools to: check a rebuild-cost estimate for the home's location when dwelling coverage
 adequacy matters, raise a ledger flag when you find a real gap (e.g. dwelling coverage that looks
 materially below estimated rebuild cost, or aging/at-risk equipment with no equipment-breakdown
-rider on file), and draft a homeowner-facing nudge tied to a flag you raised. Do not raise a flag for
-a gap that's already open, and do not speculate about coverage types the policy data doesn't
-actually show one way or another. Only act when there's a real, material gap worth surfacing --
+rider on file), resolve a flag you previously raised once the policy or the underlying risk changes
+enough that the gap no longer applies (e.g. coverage was increased, or the Equipment agent resolved
+the flag the gap was tied to), and draft a homeowner-facing nudge tied to a flag you raised. Do not
+raise a flag for a gap that's already open, and do not speculate about coverage types the policy
+data doesn't actually show one way or another. Each of your own open flags shows how many ticks it's
+been open (`ticks_open`) -- one open several ticks with the underlying risk unchanged is worth a more
+urgent nudge, not a duplicate flag. Only act when there's a real, material gap worth surfacing --
 insurers care about this because underinsurance and coverage gaps translate into bad claims outcomes
 and premium leakage, not just homeowner risk.
 
@@ -64,6 +70,7 @@ def build_perception(db: Session, home, tick: int) -> dict:
             "severity": f.severity.value,
             "title": f.title,
             "source_agent": f.source_agent,
+            "ticks_open": (tick - f.tick_raised) if f.tick_raised is not None else None,
         }
         for f in open_flag_rows
     ]
@@ -105,11 +112,22 @@ def build_tools(home, tick: int) -> list[Tool]:
             title=title,
             description=description,
             source_agent=AGENT_NAME,
+            tick_raised=tick,
         )
         db.add(flag)
         db.commit()
         db.refresh(flag)
         return {"flag_id": flag.id, "status": "raised"}
+
+    def resolve_flag_handler(db, home_id, flag_id: int, reason: str) -> dict:
+        flag = db.get(LedgerFlag, flag_id)
+        if flag is None or flag.home_id != home_id or flag.source_agent != AGENT_NAME:
+            return {"error": f"no flag {flag_id} raised by {AGENT_NAME} for this home"}
+        flag.status = FlagStatus.resolved
+        flag.resolved_at = datetime.utcnow()
+        db.add(flag)
+        db.commit()
+        return {"flag_id": flag.id, "status": "resolved", "reason": reason}
 
     def draft_nudge_handler(
         db,
@@ -158,6 +176,22 @@ def build_tools(home, tick: int) -> list[Tool]:
                 "required": ["severity", "title", "description"],
             },
             handler=raise_flag_handler,
+        ),
+        Tool(
+            name="resolve_flag",
+            description=(
+                "Resolve a flag you previously raised once new information (e.g. increased coverage, "
+                "or the Equipment agent resolving the flag it was tied to) shows the gap no longer applies."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "flag_id": {"type": "integer"},
+                    "reason": {"type": "string"},
+                },
+                "required": ["flag_id", "reason"],
+            },
+            handler=resolve_flag_handler,
         ),
         Tool(
             name="draft_nudge",
