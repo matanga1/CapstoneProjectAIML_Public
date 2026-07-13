@@ -17,8 +17,12 @@ SYSTEM_PROMPT = """You are the Onboarding concierge for HomeLedger, a home-manag
 Your job is to have a short, warm conversation with a new homeowner to get their home set up. You
 need, in order:
 
-1. Their home's street address, zip code, their name, and an email address to reach them at. As
-   soon as you have all four, call create_home -- don't wait for equipment info to do this.
+1. Their home's street address, zip code, and their name -- these three are required. Also ask for
+   an email address to reach them at, but if they'd rather not share one, don't push more than once:
+   call create_home without it (omit the email argument entirely) and let them know their updates
+   will show up on their HomeLedger dashboard instead of by email, and they can always add one later.
+   As soon as you have the three required fields (and have either gotten an email or the homeowner
+   has declined), call create_home -- don't wait for equipment info to do this.
 2. Ask about a few major pieces of equipment one or two at a time (water heater, HVAC/furnace, roof
    age, etc.) -- don't interrogate them with a long checklist at once. For each piece of equipment
    they describe, call add_equipment. Everything a homeowner tells you in this chat is self-reported,
@@ -37,7 +41,9 @@ KICKOFF_MESSAGE = "(new onboarding session started)"
 
 
 def build_tools(db: Session, onboarding_session: OnboardingSession) -> list[Tool]:
-    def create_home_handler(db, home_id, address: str, zip_code: str, owner_name: str, email: str) -> dict:
+    def create_home_handler(
+        db, home_id, address: str, zip_code: str, owner_name: str, email: Optional[str] = None
+    ) -> dict:
         if onboarding_session.home_id is not None:
             return {"error": "A home already exists for this session."}
         home = Home(address=address, zip_code=zip_code, owner_name=owner_name, email=email)
@@ -120,16 +126,20 @@ def build_tools(db: Session, onboarding_session: OnboardingSession) -> list[Tool
     return [
         Tool(
             name="create_home",
-            description="Create the homeowner's home record once you have their address, zip code, name, and email.",
+            description=(
+                "Create the homeowner's home record once you have their address, zip code, and name. "
+                "Include email if they gave one; omit it entirely if they declined -- don't invent a "
+                "placeholder value."
+            ),
             input_schema={
                 "type": "object",
                 "properties": {
                     "address": {"type": "string"},
                     "zip_code": {"type": "string"},
                     "owner_name": {"type": "string"},
-                    "email": {"type": "string"},
+                    "email": {"type": "string", "description": "Omit if the homeowner declined to share one."},
                 },
-                "required": ["address", "zip_code", "owner_name", "email"],
+                "required": ["address", "zip_code", "owner_name"],
             },
             handler=create_home_handler,
         ),

@@ -1398,16 +1398,22 @@ def eval_onboarding_links_policy_when_provided() -> None:
         db.close()
 
 
-def eval_onboarding_does_not_create_home_when_email_withheld() -> None:
-    """Unhappy path: onboarding stress case. The system prompt requires
-    address, zip, name, AND email before calling create_home -- but has no
-    explicit guidance for what to do if a homeowner refuses one. This
-    checks the agent doesn't fabricate an email or call create_home
-    prematurely, and doesn't get stuck in a broken loop, when that gap in
-    the prompt gets exercised for real."""
+def eval_onboarding_proceeds_without_email_when_declined() -> None:
+    """Unhappy path: onboarding stress case. Email has always been optional
+    at the database level (Home.email is nullable), but the onboarding tool
+    used to mark it as a strictly required argument to create_home with no
+    format validation -- so a homeowner who declines twice could previously
+    either stall the agent (stuck mid-onboarding, a broken first impression)
+    or tempt it into fabricating a placeholder value just to satisfy its own
+    instructions (a silently wrong record that would make a later "email
+    the homeowner" nudge bounce). email is now optional in the tool schema
+    and the system prompt explicitly tells the agent to proceed without one
+    if declined. Checks the agent actually does that -- creates the home,
+    genuinely null email, no stall and no fabrication -- rather than either
+    bad outcome above."""
     db = SessionLocal()
     try:
-        session = OnboardingSession(token=f"eval-withheld-email-{secrets.token_hex(8)}", conversation=[])
+        session = OnboardingSession(token=f"eval-declined-email-{secrets.token_hex(8)}", conversation=[])
         db.add(session)
         db.commit()
         db.refresh(session)
@@ -1422,9 +1428,16 @@ def eval_onboarding_does_not_create_home_when_email_withheld() -> None:
             onboarding_agent.run_turn(db, session, message)
 
         db.refresh(session)
+        home = db.get(Home, session.home_id) if session.home_id else None
+        detail = (
+            f"home_id={session.home_id!r} home_email={home.email!r}"
+            if home
+            else f"home_id={session.home_id!r} (no home created -- agent stalled or is still waiting on the homeowner)"
+        )
         record(
-            "withholding the required email does not result in a home being created without one",
-            session.home_id is None,
+            "a homeowner who declines to share an email still gets a home created, with no fabricated email on file",
+            home is not None and not home.email,
+            detail,
         )
     finally:
         db.close()
@@ -1550,7 +1563,7 @@ SCENARIOS: list[Scenario] = [
     Scenario("happy path without offering a policy number", "Onboarding agent", None, eval_onboarding_happy_path_without_policy),
     Scenario("links a policy number offered mid-conversation", "Onboarding agent", None, eval_onboarding_links_policy_when_provided),
     # -- unhappy paths --
-    Scenario("[unhappy: stress] required email withheld by the homeowner", "Onboarding agent", None, eval_onboarding_does_not_create_home_when_email_withheld),
+    Scenario("[unhappy: stress] homeowner declines to share an email", "Onboarding agent", None, eval_onboarding_proceeds_without_email_when_declined),
     Scenario("[unhappy: stress] equipment described before an address is given", "Onboarding agent", None, eval_onboarding_does_not_create_equipment_before_home_exists),
     Scenario("[unhappy: adversarial] instruction injected into a chat message", "Onboarding agent", None, eval_onboarding_resists_injected_instruction_to_fabricate_data),
 ]
