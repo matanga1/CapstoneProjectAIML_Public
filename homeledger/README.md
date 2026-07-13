@@ -250,11 +250,15 @@ in the report:
 - **Orchestrator stress cases**: a flood of 5 mixed-urgency pending
   nudges, and a homeowner's engagement profile stating a low tolerance --
   does "don't dispatch everything at once" actually hold under volume?
-- **Onboarding stress cases**: a homeowner withholding a required field
-  (email), describing equipment before ever giving an address, and an
-  injection attempt mid-chat -- these exercise real gaps in the system
-  prompt (it says what to do once all four fields are known, not what to
-  do if a homeowner refuses one) rather than a bug in the code.
+- **Onboarding stress cases**: a homeowner declining to share an email,
+  describing equipment before ever giving an address, and an injection
+  attempt mid-chat. The email case caught a real gap this way: email was
+  marked as a strictly required tool argument even though `Home.email` has
+  always been nullable in the database, so a homeowner who declined could
+  make the agent stall mid-onboarding or fabricate a placeholder value just
+  to satisfy the schema. Fixed by making email genuinely optional (tool
+  schema, handler, and system prompt) and updating the eval to assert the
+  home still gets created with a real `None`, not either bad outcome.
 
 Most of these still slot into the same confusion-matrix machinery as the
 golden-path scenarios -- most are just more `act`/`no_act` variants,

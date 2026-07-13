@@ -112,6 +112,24 @@ def main():
         "error" in duplicate_home_result,
     )
 
+    no_email_session = OnboardingSession(token="verify-wiring-no-email-token", conversation=[])
+    db.add(no_email_session)
+    db.commit()
+    db.refresh(no_email_session)
+    no_email_tools = {t.name: t for t in onboarding_agent.build_tools(db, no_email_session)}
+    no_email_result = execute_tool(
+        no_email_tools["create_home"],
+        db,
+        None,
+        {"address": "1 No Email Way, Verifyville, TS", "zip_code": "00001", "owner_name": "Declines Email"},
+    )
+    check("onboarding create_home works with email omitted entirely", no_email_result.get("status") == "created")
+    no_email_home = db.get(Home, no_email_result.get("home_id"))
+    check(
+        "a home created without an email stores a genuinely null email, not a placeholder",
+        no_email_home is not None and no_email_home.email is None,
+    )
+
     add_equipment_result = execute_tool(
         o_agent_tools["add_equipment"],
         db,
