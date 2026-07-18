@@ -229,11 +229,12 @@
         <h2>Ledger Flags</h2>
         {% if flags %}
         <table>
-          <thead><tr><th>Severity</th><th>Title</th><th>Source</th><th>Status</th><th>Raised</th></tr></thead>
+          <thead><tr><th>Severity</th><th>Type</th><th>Title</th><th>Source</th><th>Status</th><th>Raised</th></tr></thead>
           <tbody>
             {% for f in flags %}
             <tr>
               <td><span class="badge {{ 'badge-danger' if f.severity.value == 'urgent' else ('badge-warning' if f.severity.value == 'warning' else 'badge-secondary') }}">{{ f.severity.value }}</span></td>
+              <td>{% if f.flag_type %}<span class="badge badge-type-{{ f.flag_type }}">{{ f.flag_type }}</span>{% else %}<span class="text-muted small">&mdash;</span>{% endif %}</td>
               <td>{{ f.title }}</td>
               <td>{{ f.source_agent }}</td>
               <td>
@@ -312,6 +313,18 @@
               <span class="text-muted">tick {{ entry.tick }}</span>
             </div>
             <pre class="agent-entry-content">{{ entry.content | pretty_json }}</pre>
+            {% if entry.entry_type == "nudge" and entry.content.status == "dispatched" %}
+            <div class="nudge-response-actions">
+              <form action="/nudge/{{ entry.id }}/respond" method="post">
+                <input type="hidden" name="response" value="engaged">
+                <button type="submit" class="btn btn-primary btn-sm">I'm on it</button>
+              </form>
+              <form action="/nudge/{{ entry.id }}/respond" method="post">
+                <input type="hidden" name="response" value="dismissed">
+                <button type="submit" class="btn btn-secondary btn-sm">Dismiss</button>
+              </form>
+            </div>
+            {% endif %}
           </div>
           {% else %}
           <p class="text-muted">No agent activity yet. Click "Run Next Tick" to start the demo.</p>

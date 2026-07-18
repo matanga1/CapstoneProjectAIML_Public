@@ -246,6 +246,11 @@ h2 {
   background-color: var(--slate-soft);
 }
 
+.btn-sm {
+  padding: 0.3rem 0.75rem;
+  font-size: 0.8rem;
+}
+
 .badge {
   display: inline-block;
   padding: 0.25em 0.6em;
@@ -268,6 +273,22 @@ h2 {
 }
 
 .badge-secondary {
+  background-color: var(--slate);
+}
+
+.badge-type-gap {
+  background-color: var(--info);
+}
+
+.badge-type-savings {
+  background-color: var(--good);
+}
+
+.badge-type-risk {
+  background-color: var(--warning);
+}
+
+.badge-type-other {
   background-color: var(--slate);
 }
 
@@ -351,6 +372,16 @@ tr:last-child td {
 
 .agent-entry-nudge {
   border-left: 4px solid var(--warning);
+}
+
+.agent-entry-nudge_response {
+  border-left: 4px solid var(--slate);
+}
+
+.nudge-response-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
 }
 
 .agent-entry-decision {

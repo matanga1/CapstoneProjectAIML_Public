@@ -9,8 +9,11 @@ that `run_agent_loop()` will exercise once a live model call picks a tool.
 Run: python scripts/verify_wiring.py
 """
 
+import base64
+import json
 import os
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ["DATABASE_URL"] = "sqlite:///./data/verify_wiring_tmp.db"
@@ -19,9 +22,14 @@ DB_FILE = "./data/verify_wiring_tmp.db"
 if os.path.exists(DB_FILE):
     os.remove(DB_FILE)
 
+import itsdangerous  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+
 from app.agents import coverage_agent, equipment_agent, maintenance_agent, onboarding_agent, orchestrator  # noqa: E402
 from app.agents.base import execute_tool  # noqa: E402
+from app.config import settings  # noqa: E402
 from app.db import SessionLocal, init_db  # noqa: E402
+from app.main import app as fastapi_app  # noqa: E402
 from app.models import (  # noqa: E402
     AgentLogEntry,
     EngagementProfile,
@@ -36,6 +44,7 @@ from app.models import (  # noqa: E402
     RepairRecord,
 )
 from app.seed import escalate_stale_flags, inject_tick_world_event, seed  # noqa: E402
+from app.tools import mock_tools  # noqa: E402
 
 PASS = "PASS"
 FAIL = "FAIL"
@@ -348,6 +357,7 @@ def main():
             "title": "Dwelling coverage may be below estimated rebuild cost",
             "description": f"Estimated rebuild cost ${rebuild_cost_result['estimated_rebuild_cost']:,.0f} vs. "
             f"${seed_policy.dwelling_coverage:,.0f} dwelling coverage on file.",
+            "flag_type": "gap",
         },
     )
     coverage_flag = db.get(LedgerFlag, coverage_flag_result["flag_id"])
@@ -355,6 +365,7 @@ def main():
         "coverage agent's raise_flag wrote a LedgerFlag row attributed to coverage_agent",
         coverage_flag is not None and coverage_flag.source_agent == "coverage_agent",
     )
+    check("coverage agent's raise_flag persists the flag_type it was given", coverage_flag.flag_type == "gap")
 
     perception_with_flags = coverage_agent.build_perception(db, home, tick)
     check(
@@ -377,6 +388,49 @@ def main():
     check(
         "coverage agent's draft_nudge wrote a third pending nudge",
         c_nudge_id not in (nudge_log_id, m_nudge_id),
+    )
+
+    # --- quote-source injection: QUOTE_SOURCE picks which mock backs
+    # get_market_quotes without changing the tool the agent sees ---
+    open_market_sentinel = [{"carrier": "sentinel-open-market"}]
+    carrier_catalog_sentinel = [{"carrier": "sentinel-carrier-catalog"}]
+    with patch.object(mock_tools, "get_market_quotes", return_value=open_market_sentinel) as open_market_mock, patch.object(
+        mock_tools, "get_carrier_catalog_quotes", return_value=carrier_catalog_sentinel
+    ) as carrier_catalog_mock:
+        with patch.object(settings, "QUOTE_SOURCE", "open_market"):
+            open_market_result = execute_tool(c_tools["get_market_quotes"], db, home.id, {})
+        open_market_call_left_carrier_catalog_untouched = not carrier_catalog_mock.called
+        with patch.object(settings, "QUOTE_SOURCE", "carrier_catalog"):
+            carrier_catalog_result = execute_tool(c_tools["get_market_quotes"], db, home.id, {})
+    check(
+        "QUOTE_SOURCE=open_market routes get_market_quotes to the open-market mock",
+        open_market_result["quotes"] == open_market_sentinel
+        and open_market_mock.called
+        and open_market_call_left_carrier_catalog_untouched,
+    )
+    check(
+        "QUOTE_SOURCE=carrier_catalog routes get_market_quotes to the carrier-catalog mock",
+        carrier_catalog_result["quotes"] == carrier_catalog_sentinel and carrier_catalog_mock.called,
+    )
+
+    real_open_market_quotes = mock_tools.get_market_quotes("00000", 300000.0, 1000.0)
+    real_carrier_catalog_quotes = mock_tools.get_carrier_catalog_quotes("00000", 300000.0, 1000.0)
+    required_quote_keys = {
+        "carrier",
+        "premium_annual",
+        "dwelling_coverage",
+        "personal_property_coverage",
+        "liability_coverage",
+        "deductible",
+        "riders",
+        "source",
+    }
+    check(
+        "get_market_quotes and get_carrier_catalog_quotes return the same quote shape",
+        len(real_open_market_quotes) >= 2
+        and len(real_carrier_catalog_quotes) >= 2
+        and all(required_quote_keys <= set(q.keys()) for q in real_open_market_quotes)
+        and all(required_quote_keys <= set(q.keys()) for q in real_carrier_catalog_quotes),
     )
 
     # --- orchestrator: perceive all three pending nudges, dispatch/queue/update profile ---
@@ -409,6 +463,42 @@ def main():
     check(
         "the other home's nudge was left untouched",
         other_home_nudge.content["status"] == "pending",
+    )
+
+    # --- /nudge/{id}/respond route: same cross-home structural defense,
+    # exercised at the HTTP layer via TestClient rather than by calling a
+    # tool handler directly ---
+    signer = itsdangerous.TimestampSigner(str(settings.SECRET_KEY))
+    session_cookie = signer.sign(base64.b64encode(json.dumps({"home_id": home.id}).encode())).decode("utf-8")
+    http_client = TestClient(fastapi_app)
+    http_client.cookies.set("session", session_cookie)
+    cross_home_respond_response = http_client.post(
+        f"/nudge/{other_home_nudge.id}/respond", data={"response": "engaged"}, follow_redirects=False
+    )
+    check(
+        "the /nudge/{id}/respond route rejects a nudge belonging to a different home",
+        cross_home_respond_response.status_code == 303
+        and "error" in cross_home_respond_response.headers.get("location", ""),
+    )
+    check(
+        "no nudge_response entry was written for the rejected cross-home nudge",
+        db.query(AgentLogEntry).filter_by(entry_type="nudge_response").count() == 0,
+    )
+    own_respond_response = http_client.post(
+        f"/nudge/{c_nudge_id}/respond", data={"response": "engaged"}, follow_redirects=False
+    )
+    own_response_entry = (
+        db.query(AgentLogEntry)
+        .filter_by(entry_type="nudge_response")
+        .order_by(AgentLogEntry.created_at.desc())
+        .first()
+    )
+    check(
+        "the /nudge/{id}/respond route accepts a nudge belonging to the session's own home, and resolves flag_type server-side from the related flag",
+        own_respond_response.status_code == 303
+        and own_response_entry is not None
+        and own_response_entry.content["nudge_log_id"] == c_nudge_id
+        and own_response_entry.content["flag_type"] == coverage_flag.flag_type,
     )
 
     dispatch_result = execute_tool(
