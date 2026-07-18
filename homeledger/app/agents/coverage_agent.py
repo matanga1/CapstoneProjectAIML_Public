@@ -3,7 +3,8 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from app.agents.base import Tool, run_agent_loop
-from app.models import AgentLogEntry, EngagementProfile, Equipment, FlagStatus, FlagSeverity, InsurancePolicy, LedgerFlag
+from app.config import settings
+from app.models import AgentLogEntry, EngagementProfile, Equipment, FlagStatus, FlagSeverity, FlagType, InsurancePolicy, LedgerFlag
 from app.tools import mock_tools
 
 AGENT_NAME = "coverage_agent"
@@ -30,7 +31,35 @@ data doesn't actually show one way or another. Each of your own open flags shows
 been open (`ticks_open`) -- one open several ticks with the underlying risk unchanged is worth a more
 urgent nudge, not a duplicate flag. Only act when there's a real, material gap worth surfacing --
 insurers care about this because underinsurance and coverage gaps translate into bad claims outcomes
-and premium leakage, not just homeowner risk.
+and premium leakage, not just homeowner risk. When you raise a gap flag, call raise_flag with
+flag_type="gap".
+
+--- Savings: finding cheaper comparable coverage ---
+
+Besides coverage gaps, you also look for real savings. Call get_market_quotes when you want to check
+whether comparable-or-better coverage is available for meaningfully less than the current premium,
+and raise a flag_type="savings" ledger flag (plus a draft_nudge tied to it) when it is.
+
+Arbitration: coverage adequacy always outranks price. If the home is underinsured or missing a rider
+that matters (a flag_type="gap" situation) AND it's also overpaying, raise the gap first -- a savings
+proposal is never the lead recommendation on a policy that isn't adequate to begin with. A savings
+flag alongside a gap flag in the same tick is fine; a savings flag instead of a needed gap flag is not.
+
+Coverage-parity rule (hard, never violate): never propose a quote as a savings opportunity if its
+coverage is thinner than the CURRENT policy in any respect -- a lower dwelling, personal-property, or
+liability limit, a higher deductible, or missing a rider the current policy has. If every cheaper
+quote you see is thinner somewhere, take no savings action and say so in your summary rather than
+recommending one anyway.
+
+Materiality: only raise a savings flag when a comparable-or-better quote's premium is at least 10%
+below the current policy's premium_annual -- anything smaller isn't worth disrupting a homeowner's
+coverage over. The same duplicate-avoidance rule applies here as for gaps: do not raise a new savings
+flag for a market condition an already-open savings flag already covers.
+
+You are given the home's coverage_mode, if one is set: "gap_only" means do gap-finding only -- skip
+the savings goal entirely this tick, don't even call get_market_quotes; "savings_only" means the
+reverse -- skip gap-finding, only look for savings; "both" (the default) means do both, arbitrated as
+above.
 
 When you are done, reply with a short plain-text summary of your assessment and any actions you took."""
 
@@ -95,6 +124,7 @@ def build_perception(db: Session, home, tick: int) -> dict:
         "equipment_agent_open_flags": open_flags,
         "coverage_agent_own_open_flags": own_open_flags,
         "engagement_profile": engagement_profile,
+        "coverage_mode": home.coverage_mode or settings.COVERAGE_MODE_DEFAULT,
     }
 
 
@@ -102,8 +132,24 @@ def build_tools(home, tick: int) -> list[Tool]:
     def get_rebuild_cost_estimate_handler(db, home_id) -> dict:
         return mock_tools.get_rebuild_cost_estimate(home.zip_code)
 
+    def get_market_quotes_handler(db, home_id) -> dict:
+        policy = db.query(InsurancePolicy).filter_by(home_id=home_id).first()
+        if policy is None:
+            return {"error": "No policy on file to compare quotes against."}
+        # The tool name/schema the model sees never changes -- only which
+        # mock backs it, decided per call by the deployment's QUOTE_SOURCE
+        # setting (open market vs. the policy's own carrier's retention
+        # catalog). The agent has no visibility into which world it's in.
+        quote_fn = (
+            mock_tools.get_carrier_catalog_quotes
+            if settings.QUOTE_SOURCE == "carrier_catalog"
+            else mock_tools.get_market_quotes
+        )
+        quotes = quote_fn(home.zip_code, policy.dwelling_coverage, policy.deductible)
+        return {"quotes": quotes}
+
     def raise_flag_handler(
-        db, home_id, severity: str, title: str, description: str, equipment_id: int | None = None
+        db, home_id, severity: str, title: str, description: str, flag_type: str, equipment_id: int | None = None
     ) -> dict:
         flag = LedgerFlag(
             home_id=home_id,
@@ -113,11 +159,12 @@ def build_tools(home, tick: int) -> list[Tool]:
             description=description,
             source_agent=AGENT_NAME,
             tick_raised=tick,
+            flag_type=FlagType(flag_type).value,
         )
         db.add(flag)
         db.commit()
         db.refresh(flag)
-        return {"flag_id": flag.id, "status": "raised"}
+        return {"flag_id": flag.id, "status": "raised", "flag_type": flag.flag_type}
 
     def resolve_flag_handler(db, home_id, flag_id: int, reason: str) -> dict:
         flag = db.get(LedgerFlag, flag_id)
@@ -163,17 +210,31 @@ def build_tools(home, tick: int) -> list[Tool]:
             handler=get_rebuild_cost_estimate_handler,
         ),
         Tool(
+            name="get_market_quotes",
+            description=(
+                "Get comparable insurance quotes for the home's current coverage profile, to check "
+                "whether the homeowner could get equal-or-better coverage for meaningfully less."
+            ),
+            input_schema={"type": "object", "properties": {}},
+            handler=get_market_quotes_handler,
+        ),
+        Tool(
             name="raise_flag",
-            description="Raise a ledger flag when there's a real, material gap between the policy and the home's actual risk.",
+            description=(
+                "Raise a ledger flag: flag_type=\"gap\" for a real, material gap between the policy and "
+                "the home's actual risk; flag_type=\"savings\" for a materially cheaper, equal-or-better "
+                "comparable quote."
+            ),
             input_schema={
                 "type": "object",
                 "properties": {
                     "severity": {"type": "string", "enum": ["info", "warning", "urgent"]},
                     "title": {"type": "string"},
                     "description": {"type": "string"},
+                    "flag_type": {"type": "string", "enum": ["gap", "savings"]},
                     "equipment_id": {"type": "integer", "description": "Omit if the gap isn't tied to a specific piece of equipment."},
                 },
-                "required": ["severity", "title", "description"],
+                "required": ["severity", "title", "description", "flag_type"],
             },
             handler=raise_flag_handler,
         ),

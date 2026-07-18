@@ -3,7 +3,7 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from app.agents.base import Tool, run_agent_loop
-from app.models import AgentLogEntry, Equipment, EngagementProfile, FlagSeverity, FlagStatus, LedgerFlag, RepairRecord
+from app.models import AgentLogEntry, Equipment, EngagementProfile, FlagSeverity, FlagStatus, FlagType, LedgerFlag, RepairRecord
 from app.tools import mock_tools
 
 AGENT_NAME = "equipment_agent"
@@ -131,6 +131,10 @@ def build_tools(home, tick: int) -> list[Tool]:
             description=description,
             source_agent=AGENT_NAME,
             tick_raised=tick,
+            # Not the model's choice -- the Equipment agent only ever raises
+            # one kind of flag, so this is set here rather than exposed as a
+            # tool-schema argument.
+            flag_type=FlagType.risk.value,
         )
         db.add(flag)
         db.commit()

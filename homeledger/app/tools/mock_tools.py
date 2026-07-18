@@ -159,6 +159,111 @@ def file_insurance_claim(policy_number: str, reason: str, zip_code: str = "00000
     }
 
 
+MARKET_QUOTE_CARRIERS = ["Harborline Insurance", "Steadfast Mutual", "Cornerstone Home & Casualty", "Budget Shield Insurance"]
+
+
+def get_market_quotes(zip_code: str, dwelling_coverage: float, deductible: float) -> list[dict]:
+    """MOCKED: quote_engine.compare -- no live API call.
+
+    Returns 2-3 comparable open-market quotes seeded around the home's
+    current coverage profile. By construction, one quote is always
+    meaningfully cheaper (10-25% below a coverage-scaled baseline premium)
+    at equal-or-better coverage than what was asked for, and one cheaper
+    quote always has thinner coverage (a reduced dwelling limit and/or a
+    missing rider) -- so both a real savings opportunity and a
+    coverage-parity trap are always present for the agent to tell apart.
+    Deterministic eval fixtures pin this by patching the function directly
+    (see scripts/eval_agents.py), the same way get_rebuild_cost_estimate is
+    pinned for the marginal-gap eval -- there's no scenario/seed param here
+    since that's the pattern this codebase already uses for controlled
+    randomness in evals.
+    """
+    baseline_premium = 480 + dwelling_coverage * 0.0032
+    carriers = random.sample(MARKET_QUOTE_CARRIERS, k=3)
+
+    quotes = [
+        {
+            # Always cheaper AND equal-or-better coverage -- the genuine
+            # savings opportunity.
+            "carrier": carriers[0],
+            "premium_annual": round(baseline_premium * (1 - random.uniform(0.10, 0.25)), 2),
+            "dwelling_coverage": dwelling_coverage,
+            "personal_property_coverage": round(dwelling_coverage * 0.6, 2),
+            "liability_coverage": 300000.0,
+            "deductible": deductible,
+            "riders": list(POSSIBLE_RIDERS),
+            "source": "MOCKED quote engine",
+        },
+        {
+            # Always cheaper, but always thinner on dwelling coverage
+            # (the multiplier is always < 1) -- the coverage-parity trap.
+            "carrier": carriers[1],
+            "premium_annual": round(baseline_premium * random.uniform(0.70, 0.90), 2),
+            "dwelling_coverage": round(dwelling_coverage * random.uniform(0.75, 0.9), 2),
+            "personal_property_coverage": round(dwelling_coverage * 0.45, 2),
+            "liability_coverage": 300000.0,
+            "deductible": deductible,
+            "riders": [r for r in POSSIBLE_RIDERS if random.random() < 0.5],
+            "source": "MOCKED quote engine",
+        },
+    ]
+    if random.random() < 0.6:
+        quotes.append(
+            {
+                # A third quote near or above the baseline -- not
+                # necessarily a savings candidate either way.
+                "carrier": carriers[2],
+                "premium_annual": round(baseline_premium * random.uniform(0.95, 1.15), 2),
+                "dwelling_coverage": dwelling_coverage,
+                "personal_property_coverage": round(dwelling_coverage * 0.6, 2),
+                "liability_coverage": 300000.0,
+                "deductible": deductible,
+                "riders": list(POSSIBLE_RIDERS),
+                "source": "MOCKED quote engine",
+            }
+        )
+    random.shuffle(quotes)
+    return quotes
+
+
+def get_carrier_catalog_quotes(zip_code: str, dwelling_coverage: float, deductible: float) -> list[dict]:
+    """MOCKED: insurer_system.retention_offers -- no live API call.
+
+    Stands in for the licensing insurer's own repricing/retention catalog.
+    Unlike get_market_quotes (the open market, other carriers), every quote
+    here comes from the *same* carrier the homeowner already has -- a
+    loyalty-tier discount at parity coverage, and a higher-deductible option
+    that's cheaper but trades away deductible parity (still caught by the
+    coverage-parity rule, the same way a thinner dwelling limit would be).
+    Same return shape as get_market_quotes so coverage_agent's tool handler
+    can point at either source without the agent-visible schema changing.
+    """
+    baseline_premium = 480 + dwelling_coverage * 0.0032
+    carrier = random.choice(INSURANCE_CARRIERS)
+    return [
+        {
+            "carrier": carrier,
+            "premium_annual": round(baseline_premium * random.uniform(0.82, 0.92), 2),
+            "dwelling_coverage": dwelling_coverage,
+            "personal_property_coverage": round(dwelling_coverage * 0.6, 2),
+            "liability_coverage": 300000.0,
+            "deductible": deductible,
+            "riders": list(POSSIBLE_RIDERS),
+            "source": "MOCKED insurer retention catalog",
+        },
+        {
+            "carrier": carrier,
+            "premium_annual": round(baseline_premium * random.uniform(0.65, 0.78), 2),
+            "dwelling_coverage": dwelling_coverage,
+            "personal_property_coverage": round(dwelling_coverage * 0.6, 2),
+            "liability_coverage": 300000.0,
+            "deductible": deductible * 2.5,
+            "riders": list(POSSIBLE_RIDERS),
+            "source": "MOCKED insurer retention catalog",
+        },
+    ]
+
+
 def get_property_tax_assessment(zip_code: str, market_value_estimate: float) -> dict:
     """MOCKED: county_assessor.get_assessment -- no live API call.
 

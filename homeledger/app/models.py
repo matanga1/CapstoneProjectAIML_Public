@@ -23,6 +23,13 @@ class FlagStatus(str, enum.Enum):
     resolved = "resolved"
 
 
+class FlagType(str, enum.Enum):
+    gap = "gap"
+    savings = "savings"
+    risk = "risk"
+    other = "other"
+
+
 class TaskStatus(str, enum.Enum):
     pending = "pending"
     scheduled = "scheduled"
@@ -41,6 +48,11 @@ class Home(Base):
     current_tick = Column(Integer, nullable=False, default=0)
     estimated_value = Column(Float, nullable=True)
     last_valuation_note = Column(Text, nullable=True)
+    # Plain String, same auto-migration-on-Postgres reasoning as
+    # LedgerFlag.flag_type -- "both" | "gap_only" | "savings_only". None
+    # means "use the deployment's COVERAGE_MODE_DEFAULT", so flipping that
+    # one setting moves every home that hasn't been explicitly pinned.
+    coverage_mode = Column(String(20), nullable=True, default="both")
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -121,6 +133,13 @@ class LedgerFlag(Base):
     description = Column(Text, nullable=True)
     source_agent = Column(String(60), nullable=False)
     status = Column(Enum(FlagStatus), nullable=False, default=FlagStatus.open)
+    # Plain String, not Enum(FlagType), unlike severity/status above -- this
+    # column is added to an already-live table via db._add_missing_columns()
+    # (ALTER TABLE ADD COLUMN), and a SQLAlchemy Enum compiles to a native
+    # CREATE TYPE on Postgres that the ALTER-TABLE fast path doesn't create.
+    # Same soft-enum pattern as EngagementProfile.preferred_channel:
+    # validated at the tool-schema level, not enforced by the DB.
+    flag_type = Column(String(20), nullable=True, default=FlagType.other.value)
     tick_raised = Column(Integer, nullable=True)
     escalated = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)

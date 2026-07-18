@@ -385,6 +385,46 @@ def start_tax_appeal(request: Request):
         db.close()
 
 
+@app.post("/nudge/{nudge_log_id}/respond")
+def respond_to_nudge(request: Request, nudge_log_id: int, response: str = Form(...)):
+    """Captures whether the homeowner engaged with or dismissed a dispatched
+    nudge -- the market-response signal the Coverage agent A/B (gap vs.
+    savings) is actually measured on, via scripts/report_flag_engagement.py.
+    flag_type is resolved server-side from the nudge's related flag, never
+    trusted from the form, and the nudge is scope-checked against the
+    session's home_id the same way resolve_flag and the orchestrator's
+    dispatch_nudge are -- a homeowner can only respond to their own nudges."""
+    home_id = request.session.get("home_id")
+    if not home_id:
+        return RedirectResponse("/onboarding", status_code=303)
+    if response not in ("engaged", "dismissed"):
+        return RedirectResponse("/?error=Unrecognized+nudge+response", status_code=303)
+
+    db = SessionLocal()
+    try:
+        nudge_entry = db.get(AgentLogEntry, nudge_log_id)
+        if nudge_entry is None or nudge_entry.entry_type != "nudge" or nudge_entry.home_id != home_id:
+            return RedirectResponse("/?error=No+nudge+with+that+id+for+this+home", status_code=303)
+
+        related_flag_id = (nudge_entry.content or {}).get("related_flag_id")
+        related_flag = db.get(LedgerFlag, related_flag_id) if related_flag_id else None
+        flag_type = related_flag.flag_type if related_flag is not None else None
+
+        db.add(
+            AgentLogEntry(
+                home_id=home_id,
+                agent_name="homeowner",
+                tick=nudge_entry.tick,
+                entry_type="nudge_response",
+                content={"nudge_log_id": nudge_log_id, "response": response, "flag_type": flag_type},
+            )
+        )
+        db.commit()
+        return RedirectResponse("/", status_code=303)
+    finally:
+        db.close()
+
+
 @app.get("/onboarding")
 def onboarding_start(request: Request):
     if request.session.get("home_id"):
