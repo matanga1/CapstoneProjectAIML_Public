@@ -243,7 +243,13 @@ onboarding finishes, `/` shows the dashboard: the ledger view (equipment,
 insurance policy, flags, maintenance tasks, repair history, engagement
 profile) plus a full agent activity feed and a **Run Next Tick** button.
 Each tick runs the Equipment agent, then the Maintenance agent, then the
-Coverage agent, then the Orchestrator, in order, against the shared ledger.
+Coverage agent, then the Orchestrator, in order, against the shared ledger --
+each a real, multi-turn Claude conversation, so tick latency is dominated by
+API round-trips. A "Last tick: Xs (equipment Xs · maintenance Xs · coverage
+Xs · orchestrator Xs)" readout shows next to the button after every tick
+(also logged as a `tick_timing` entry in the activity feed, so you can
+compare across ticks) -- useful for planning a live demo around real
+latency instead of guessing at it.
 
 Without `ANTHROPIC_API_KEY` set, onboarding and ticks will surface an error
 banner instead of crashing (the agents need a real model call to reason and
