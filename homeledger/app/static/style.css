@@ -89,9 +89,22 @@ body {
   margin-bottom: 1.2rem;
 }
 
+.page-header-actions-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+
 .page-header-actions {
   display: flex;
   gap: 0.6rem;
+}
+
+.tick-timing-note {
+  font-family: var(--font-data);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
 .page-header h1 {
@@ -414,6 +427,10 @@ tr:last-child td {
 
 .agent-entry-tax_appeal_started {
   border-left: 4px solid var(--info);
+}
+
+.agent-entry-tick_timing {
+  border-left: 4px solid var(--slate-soft);
 }
 
 .chat-container {

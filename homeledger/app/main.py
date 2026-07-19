@@ -1,5 +1,6 @@
 import json
 import secrets
+import time
 from datetime import datetime
 
 from fastapi import FastAPI, Form, Request
@@ -93,6 +94,13 @@ def dashboard(request: Request):
             db.query(AgentLogEntry).filter_by(home_id=home.id).order_by(AgentLogEntry.created_at.desc()).limit(150).all()
         )
 
+        latest_tick_timing = (
+            db.query(AgentLogEntry)
+            .filter_by(home_id=home.id, entry_type="tick_timing")
+            .order_by(AgentLogEntry.created_at.desc())
+            .first()
+        )
+
         tax_appeal_entry = (
             db.query(AgentLogEntry)
             .filter_by(home_id=home.id, entry_type="tax_appeal_event")
@@ -124,6 +132,7 @@ def dashboard(request: Request):
                 "engagement_profile": engagement_profile,
                 "insurance_policy": insurance_policy,
                 "agent_log": agent_log,
+                "latest_tick_timing": latest_tick_timing.content if latest_tick_timing else None,
                 "tax_appeal": tax_appeal_entry.content if tax_appeal_entry else None,
                 "appeal_started": appeal_started,
                 "error": request.query_params.get("error"),
@@ -155,13 +164,38 @@ def run_tick(request: Request):
         inject_tick_world_event(db, home, tick)
         escalate_stale_flags(db, home, tick)
 
+        # Timing instrumentation: each agent below is a real, multi-turn
+        # Claude conversation, so tick latency is dominated by API
+        # round-trips, not local work. Logged as its own AgentLogEntry
+        # (entry_type="tick_timing") so the breakdown is visible on the
+        # dashboard and comparable across ticks, not just printed once and
+        # lost -- this is a demo-prep/ops tool, not a permanent feature.
+        timings: dict[str, float] = {}
+        tick_started_at = time.perf_counter()
         try:
-            equipment_agent.run(db, home, tick)
-            maintenance_agent.run(db, home, tick)
-            coverage_agent.run(db, home, tick)
-            orchestrator.run(db, home, tick)
+            for label, agent in (
+                ("equipment_seconds", equipment_agent),
+                ("maintenance_seconds", maintenance_agent),
+                ("coverage_seconds", coverage_agent),
+                ("orchestrator_seconds", orchestrator),
+            ):
+                agent_started_at = time.perf_counter()
+                agent.run(db, home, tick)
+                timings[label] = round(time.perf_counter() - agent_started_at, 2)
         except RuntimeError as exc:
             return RedirectResponse(f"/?error={exc}", status_code=303)
+        finally:
+            if timings:
+                db.add(
+                    AgentLogEntry(
+                        home_id=home.id,
+                        agent_name="system",
+                        tick=tick,
+                        entry_type="tick_timing",
+                        content={"total_seconds": round(time.perf_counter() - tick_started_at, 2), **timings},
+                    )
+                )
+                db.commit()
 
         return RedirectResponse("/", status_code=303)
     finally:
