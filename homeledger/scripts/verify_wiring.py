@@ -13,6 +13,7 @@ import base64
 import json
 import os
 import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -29,6 +30,7 @@ from app.agents import coverage_agent, equipment_agent, maintenance_agent, onboa
 from app.agents.base import execute_tool  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.db import SessionLocal, init_db  # noqa: E402
+from app.main import _humanize_entry  # noqa: E402
 from app.main import app as fastapi_app  # noqa: E402
 from app.models import (  # noqa: E402
     AgentLogEntry,
@@ -645,6 +647,39 @@ def main():
         if e.content.get("flag_id") == stale_flag_id
     ]
     check("escalate_stale_flags doesn't re-escalate an already-escalated flag", len(escalations_for_this_flag) == 1)
+
+    # --- homeowner-facing activity feed: _humanize_entry() translates a raw
+    # AgentLogEntry into a plain-English line for the Homeowner View, or
+    # returns None for entries that are pure internal agent-reasoning detail
+    # (perceive/plan/tool_call/tool_result/decision/tick_timing) that belong
+    # only in the "Behind the Scenes" engineering trace. A queued or still-
+    # pending nudge is deliberately hidden too -- surfacing it would defeat
+    # the entire point of the Orchestrator's arbitration. ---
+    dispatched_nudge_text = _humanize_entry(
+        SimpleNamespace(entry_type="nudge", content={"message": "Get your water heater inspected.", "status": "dispatched"})
+    )
+    check(
+        "_humanize_entry surfaces a dispatched nudge's own message",
+        dispatched_nudge_text == "Get your water heater inspected.",
+    )
+    queued_nudge_text = _humanize_entry(
+        SimpleNamespace(entry_type="nudge", content={"message": "Queued nudge.", "status": "queued"})
+    )
+    check("_humanize_entry hides a queued nudge from the homeowner feed", queued_nudge_text is None)
+    pending_nudge_text = _humanize_entry(
+        SimpleNamespace(entry_type="nudge", content={"message": "Pending nudge.", "status": "pending"})
+    )
+    check("_humanize_entry hides a still-pending (not yet arbitrated) nudge", pending_nudge_text is None)
+    world_event_text = _humanize_entry(
+        SimpleNamespace(entry_type="world_event", content={"description": "A contractor completed a service call."})
+    )
+    check(
+        "_humanize_entry surfaces a world_event's description",
+        world_event_text == "A contractor completed a service call.",
+    )
+    for internal_type in ("perceive", "plan", "tool_call", "tool_result", "decision", "tick_timing"):
+        hidden_text = _humanize_entry(SimpleNamespace(entry_type=internal_type, content={"anything": "here"}))
+        check(f"_humanize_entry hides internal '{internal_type}' entries from the homeowner feed", hidden_text is None)
 
     # --- orchestrator no-ops cleanly when there's nothing pending ---
     empty_run_result = orchestrator.run(db, home, tick)

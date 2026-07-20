@@ -139,13 +139,62 @@ h2 {
 
 .layout {
   display: grid;
-  grid-template-columns: 1.4fr 1fr;
+  grid-template-columns: 1fr 1fr;
   gap: 2rem;
+}
+
+.column-heading {
+  padding: 0.75rem 1rem;
+  border-radius: 10px;
+  margin-bottom: 1.25rem;
+}
+
+.column-heading h2 {
+  margin: 0 0 0.15rem;
+}
+
+.column-heading-homeowner {
+  background: var(--good-soft);
+  border: 1px solid color-mix(in srgb, var(--good) 35%, transparent);
+}
+
+.column-heading-engineering {
+  background: color-mix(in srgb, var(--paper) 55%, var(--paper-raised));
+  border: 1px solid var(--line);
+}
+
+.engineering-column {
+  border-left: 1px dashed var(--line);
+  padding-left: 2rem;
+}
+
+.homeowner-card .card-header h3,
+.homeowner-card h3 {
+  font-family: var(--font-body);
+}
+
+.homeowner-entry {
+  border-left: 4px solid var(--brass);
+}
+
+.homeowner-entry-text {
+  margin: 0.35rem 0 0;
+}
+
+.homeowner-feed {
+  max-height: 70vh;
 }
 
 @media (max-width: 900px) {
   .layout {
     grid-template-columns: 1fr;
+  }
+  .engineering-column {
+    border-left: none;
+    padding-left: 0;
+    border-top: 1px dashed var(--line);
+    padding-top: 1.5rem;
+    margin-top: 1rem;
   }
 }
 

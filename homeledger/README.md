@@ -200,7 +200,7 @@ Two independent settings, both in `.env.example`:
 To see the actual A/B verdict -- which flag_type is landing with
 homeowners -- click **Run Next Tick** a few times, respond to a few
 dispatched nudges on the dashboard (**I'm on it** / **Dismiss**, next to
-each dispatched nudge in the Agent Activity Feed), then:
+each dispatched nudge in the Homeowner View's Activity feed), then:
 
 ```bash
 python scripts/report_flag_engagement.py
@@ -224,6 +224,34 @@ deletion needed. (Both are plain `String` columns rather than SQLAlchemy
 `Enum`s specifically so this auto-migration works on Postgres too -- a
 SQLAlchemy `Enum` compiles to a native `CREATE TYPE`, which the ALTER-TABLE
 fast path can't create mid-flight.)
+
+## Two dashboard views, side by side
+
+The dashboard renders in two columns so a demo can show both what a
+homeowner actually sees and what the agents are doing underneath it,
+without switching screens:
+
+- **🏠 Homeowner View** (left) -- a curated, plain-English feed: read-only
+  equipment/insurance summaries and an Activity list built from
+  `app.main._humanize_entry()`, which translates raw `AgentLogEntry` rows
+  into a homeowner-legible sentence (a dispatched nudge's own message, or a
+  world-event's `description`). A nudge only appears here once the
+  Orchestrator has dispatched it -- a queued or still-pending nudge is, by
+  design, not shown, since surfacing it would defeat the entire point of
+  the Orchestrator's arbitration. `resolve_flag`-eligible responses
+  (**I'm on it** / **Dismiss**) live here.
+- **⚙️ Behind the Scenes** (right) -- unchanged from before: every raw
+  `perceive` / `plan` / `tool_call` / `tool_result` / `decision` /
+  `tick_timing` entry, plus the full editable ledger (equipment forms,
+  policy replace, flags/tasks/repair-history tables, engagement profile).
+  This is the proof that the agents are reasoning for real, not a mockup --
+  useful to show a technical audience, but not what a real homeowner would
+  ever see.
+
+Both columns read the same underlying tick, so clicking **Run Next Tick**
+once updates them simultaneously: the left side gains a plain-English
+line (if anything was dispatched), the right side gains the full raw
+trace of every perception, tool call, and decision that produced it.
 
 ## Setup
 

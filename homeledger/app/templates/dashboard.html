@@ -107,7 +107,83 @@
     {% endif %}
 
     <div class="layout">
-      <div class="ledger-column">
+      <div class="homeowner-column">
+        <div class="column-heading column-heading-homeowner">
+          <h2>🏠 Homeowner View</h2>
+          <p class="text-muted small">What the homeowner actually sees.</p>
+        </div>
+
+        <h3>Your Equipment</h3>
+        {% for e in equipment %}
+        <div class="card homeowner-card">
+          <div class="card-header">
+            <h3>{{ e.name }}</h3>
+            <span class="badge {{ 'badge-success' if e.confidence.value == 'verified' else 'badge-warning' }}">
+              {{ "Confirmed by a pro" if e.confidence.value == "verified" else "Self-reported" }}
+            </span>
+          </div>
+          <div class="small text-muted">{{ e.category }}</div>
+        </div>
+        {% else %}
+        <p class="text-muted">No equipment on record yet.</p>
+        {% endfor %}
+
+        <h3>Insurance</h3>
+        {% if insurance_policy %}
+        <div class="card homeowner-card">
+          <div class="card-header">
+            <h3>{{ insurance_policy.carrier }}</h3>
+          </div>
+          <div class="small">
+            <div>Dwelling coverage: <strong>${{ "{:,.0f}".format(insurance_policy.dwelling_coverage) }}</strong></div>
+            <div>Deductible: <strong>${{ "{:,.0f}".format(insurance_policy.deductible) }}</strong></div>
+            <div>Riders: <strong>{{ insurance_policy.riders | join(', ') if insurance_policy.riders else "none on file" }}</strong></div>
+          </div>
+        </div>
+        {% else %}
+        <p class="text-muted">No insurance policy on file yet.</p>
+        <div class="card homeowner-card">
+          <div class="card-header"><h3>Link Insurance Policy</h3></div>
+          <form action="/insurance/link" method="post" class="quick-form">
+            <input type="text" name="policy_number" placeholder="Policy number, e.g. HO-3-TEST-001" required>
+            <button type="submit" class="btn btn-primary">Link Policy</button>
+          </form>
+        </div>
+        {% endif %}
+
+        <h3>Activity</h3>
+        <div class="agent-feed homeowner-feed">
+          {% for item in homeowner_feed %}
+          <div class="card homeowner-entry">
+            <div class="d-flex-between small">
+              <span class="text-muted">tick {{ item.entry.tick }}</span>
+            </div>
+            <p class="homeowner-entry-text">{{ item.text }}</p>
+            {% if item.entry.entry_type == "nudge" %}
+            <div class="nudge-response-actions">
+              <form action="/nudge/{{ item.entry.id }}/respond" method="post">
+                <input type="hidden" name="response" value="engaged">
+                <button type="submit" class="btn btn-primary btn-sm">I'm on it</button>
+              </form>
+              <form action="/nudge/{{ item.entry.id }}/respond" method="post">
+                <input type="hidden" name="response" value="dismissed">
+                <button type="submit" class="btn btn-secondary btn-sm">Dismiss</button>
+              </form>
+            </div>
+            {% endif %}
+          </div>
+          {% else %}
+          <p class="text-muted">Nothing new yet — click "Run Next Tick" to see your agents in action.</p>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="engineering-column">
+        <div class="column-heading column-heading-engineering">
+          <h2>⚙️ Behind the Scenes</h2>
+          <p class="text-muted small">The full agent reasoning trace — every perception, tool call, and decision. Not shown to real homeowners.</p>
+        </div>
+
         <h2>Contact Info</h2>
         <div class="card">
           <form action="/home/contact" method="post" class="form-grid">
@@ -312,10 +388,8 @@
         {% else %}
         <p class="text-muted">The orchestrator hasn't learned an engagement profile yet.</p>
         {% endif %}
-      </div>
 
-      <div class="feed-column">
-        <h2>Agent Activity Feed</h2>
+        <h2>Agent Activity Feed <span class="text-muted small">(raw)</span></h2>
         <div class="agent-feed">
           {% for entry in agent_log %}
           <div class="card agent-entry agent-entry-{{ entry.entry_type }}">
@@ -324,18 +398,6 @@
               <span class="text-muted">tick {{ entry.tick }}</span>
             </div>
             <pre class="agent-entry-content">{{ entry.content | pretty_json }}</pre>
-            {% if entry.entry_type == "nudge" and entry.content.status == "dispatched" %}
-            <div class="nudge-response-actions">
-              <form action="/nudge/{{ entry.id }}/respond" method="post">
-                <input type="hidden" name="response" value="engaged">
-                <button type="submit" class="btn btn-primary btn-sm">I'm on it</button>
-              </form>
-              <form action="/nudge/{{ entry.id }}/respond" method="post">
-                <input type="hidden" name="response" value="dismissed">
-                <button type="submit" class="btn btn-secondary btn-sm">Dismiss</button>
-              </form>
-            </div>
-            {% endif %}
           </div>
           {% else %}
           <p class="text-muted">No agent activity yet. Click "Run Next Tick" to start the demo.</p>

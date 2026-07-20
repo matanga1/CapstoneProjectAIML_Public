@@ -39,6 +39,51 @@ templates = Jinja2Templates(directory="app/templates")
 templates.env.filters["pretty_json"] = lambda value: json.dumps(value, indent=2, ensure_ascii=False)
 
 
+def _humanize_entry(entry: AgentLogEntry) -> str | None:
+    """Translates one AgentLogEntry into a plain-English line for the
+    homeowner-facing activity feed, or returns None if this entry is purely
+    internal agent-reasoning detail (perceive/plan/tool_call/tool_result,
+    the orchestrator's raw "decision" entries, tick_timing) that belongs in
+    the engineering view, not in front of a homeowner.
+
+    A "nudge" entry is only surfaced once the Orchestrator has dispatched
+    it (content.status == "dispatched") -- a queued or still-pending nudge
+    is, by design, not yet worth a homeowner's attention, so showing it
+    here would defeat the entire point of the Orchestrator's arbitration.
+    """
+    c = entry.content or {}
+    t = entry.entry_type
+
+    if t == "nudge":
+        if c.get("status") != "dispatched":
+            return None
+        return c.get("message")
+    if t == "world_event":
+        return c.get("description")
+    if t == "valuation_event":
+        value = c.get("estimated_market_value")
+        return f"Updated your home's estimated market value to ${value:,.0f}." if value else None
+    if t == "insurance_event":
+        reason = c.get("reason") or "a reported issue"
+        status = (c.get("status") or "under review").replace("_", " ")
+        payout = c.get("payout_estimate")
+        payout_txt = f", estimated payout ${payout:,.0f}" if payout else ""
+        return f"An insurance claim was filed for {reason} — status: {status}{payout_txt}."
+    if t == "shopping_lead_event":
+        name = c.get("equipment_name") or "your equipment"
+        marketplace = c.get("marketplace") or "a contractor marketplace"
+        notified = c.get("contractors_notified")
+        notified_txt = f" — {notified} contractor(s) notified" if notified else ""
+        return f"Submitted a replacement lead for {name} to {marketplace}{notified_txt}."
+    if t == "escalation":
+        return c.get("description")
+    if t == "tax_appeal_started":
+        return "You started a property tax appeal."
+    if t == "nudge_response":
+        return "You marked a nudge as being handled." if c.get("response") == "engaged" else "You dismissed a nudge."
+    return None
+
+
 def _visible_messages(conversation: list) -> list[dict]:
     """Reduces the raw stored conversation (which includes the synthetic
     kickoff turn and tool_use/tool_result blocks) down to the human-readable
@@ -93,6 +138,11 @@ def dashboard(request: Request):
         agent_log = (
             db.query(AgentLogEntry).filter_by(home_id=home.id).order_by(AgentLogEntry.created_at.desc()).limit(150).all()
         )
+        homeowner_feed = []
+        for entry in agent_log:
+            text = _humanize_entry(entry)
+            if text:
+                homeowner_feed.append({"entry": entry, "text": text})
 
         latest_tick_timing = (
             db.query(AgentLogEntry)
@@ -132,6 +182,7 @@ def dashboard(request: Request):
                 "engagement_profile": engagement_profile,
                 "insurance_policy": insurance_policy,
                 "agent_log": agent_log,
+                "homeowner_feed": homeowner_feed,
                 "latest_tick_timing": latest_tick_timing.content if latest_tick_timing else None,
                 "tax_appeal": tax_appeal_entry.content if tax_appeal_entry else None,
                 "appeal_started": appeal_started,
