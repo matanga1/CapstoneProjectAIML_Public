@@ -648,6 +648,154 @@ def main():
     ]
     check("escalate_stale_flags doesn't re-escalate an already-escalated flag", len(escalations_for_this_flag) == 1)
 
+    # --- homeowner-facing "Mark Addressed" / "Snooze" controls on Needs
+    # Attention items: same cross-home structural defense as resolve_flag
+    # and dispatch_nudge, exercised at the HTTP layer via TestClient ---
+    other_home_flag = LedgerFlag(
+        home_id=onboarded_home.id,
+        source_agent="equipment_agent",
+        severity=FlagSeverity.warning,
+        status=FlagStatus.open,
+        title="A flag belonging to a different home.",
+    )
+    db.add(other_home_flag)
+    db.commit()
+    db.refresh(other_home_flag)
+
+    cross_home_address_response = http_client.post(
+        f"/flag/{other_home_flag.id}/address",
+        data={"details": "Trying to address someone else's flag."},
+        follow_redirects=False,
+    )
+    check(
+        "the /flag/{id}/address route rejects a flag belonging to a different home",
+        cross_home_address_response.status_code == 303
+        and "error" in cross_home_address_response.headers.get("location", ""),
+    )
+    db.refresh(other_home_flag)
+    check(
+        "the other home's flag was left open by the rejected address attempt",
+        other_home_flag.status == FlagStatus.open,
+    )
+
+    cross_home_snooze_response = http_client.post(
+        f"/flag/{other_home_flag.id}/snooze", data={"ticks": 3}, follow_redirects=False
+    )
+    check(
+        "the /flag/{id}/snooze route rejects a flag belonging to a different home",
+        cross_home_snooze_response.status_code == 303
+        and "error" in cross_home_snooze_response.headers.get("location", ""),
+    )
+    db.refresh(other_home_flag)
+    check(
+        "the other home's flag was left unsnoozed by the rejected snooze attempt",
+        other_home_flag.snoozed_until_tick is None,
+    )
+
+    # --- snooze: suppresses an escalated flag from Needs Attention until
+    # home.current_tick catches up, without resolving it ---
+    tick_at_snooze_time = home.current_tick
+    snooze_response = http_client.post(f"/flag/{stale_flag_id}/snooze", data={"ticks": 3}, follow_redirects=False)
+    db.refresh(stale_flag)
+    check(
+        "snoozing an escalated flag sets snoozed_until_tick relative to the home's current tick, without resolving it",
+        snooze_response.status_code == 303
+        and stale_flag.snoozed_until_tick == tick_at_snooze_time + 3
+        and stale_flag.status == FlagStatus.open,
+    )
+
+    dashboard_while_snoozed = http_client.get("/").text
+    needs_attention_while_snoozed = dashboard_while_snoozed.split("Needs Attention", 1)[-1].split("Homeowner View", 1)[0]
+    check(
+        "a snoozed flag no longer appears in the dashboard's Needs Attention section",
+        stale_flag.title not in needs_attention_while_snoozed,
+    )
+
+    home.current_tick = stale_flag.snoozed_until_tick
+    db.add(home)
+    db.commit()
+    dashboard_after_snooze_expires = http_client.get("/").text
+    needs_attention_after_expiry = dashboard_after_snooze_expires.split("Needs Attention", 1)[-1].split(
+        "Homeowner View", 1
+    )[0]
+    check(
+        "a snoozed flag reappears in Needs Attention once home.current_tick reaches snoozed_until_tick",
+        stale_flag.title in needs_attention_after_expiry,
+    )
+    home.current_tick = tick_at_snooze_time
+    db.add(home)
+    db.commit()
+
+    # --- "Mark Addressed": resolves the flag, and -- when it's equipment-
+    # linked -- appends the homeowner's own evidence to that equipment's
+    # notes so the next tick's perception actually sees it ---
+    address_response = http_client.post(
+        f"/flag/{stale_flag_id}/address",
+        data={"details": "Had a plumber look at it, no issue found."},
+        follow_redirects=False,
+    )
+    db.refresh(stale_flag)
+    db.refresh(equipment)
+    flag_addressed_entry = (
+        db.query(AgentLogEntry)
+        .filter_by(home_id=home.id, entry_type="flag_addressed")
+        .order_by(AgentLogEntry.created_at.desc())
+        .first()
+    )
+    check(
+        "Mark Addressed resolves the flag and logs a flag_addressed entry with the homeowner's details",
+        address_response.status_code == 303
+        and stale_flag.status == FlagStatus.resolved
+        and stale_flag.resolved_at is not None
+        and flag_addressed_entry is not None
+        and flag_addressed_entry.content["details"] == "Had a plumber look at it, no issue found.",
+    )
+    check(
+        "Mark Addressed's details get appended to the linked equipment's notes for the next tick to see",
+        "Had a plumber look at it, no issue found." in (equipment.notes or ""),
+    )
+
+    # --- Mark Addressed with a photo attached: stored under /static/uploads
+    # and referenced from both the AgentLogEntry and the equipment note ---
+    photo_test_flag_result = execute_tool(
+        tools["raise_flag"],
+        db,
+        home.id,
+        {
+            "equipment_id": equipment.id,
+            "severity": "warning",
+            "title": "Photo evidence test flag",
+            "description": "For testing photo-attached Mark Addressed.",
+        },
+    )
+    photo_test_flag_id = photo_test_flag_result["flag_id"]
+    photo_address_response = http_client.post(
+        f"/flag/{photo_test_flag_id}/address",
+        data={"details": "Photo attached below."},
+        files={"photo": ("evidence.jpg", b"not-a-real-image-just-test-bytes", "image/jpeg")},
+        follow_redirects=False,
+    )
+    photo_flag_addressed_entry = (
+        db.query(AgentLogEntry)
+        .filter_by(home_id=home.id, entry_type="flag_addressed")
+        .order_by(AgentLogEntry.created_at.desc())
+        .first()
+    )
+    photo_url = (photo_flag_addressed_entry.content or {}).get("photo_url") if photo_flag_addressed_entry else None
+    photo_disk_path = photo_url.replace("/static/", "app/static/", 1) if photo_url else None
+    photo_saved_on_disk = bool(photo_disk_path) and os.path.exists(photo_disk_path)
+    check(
+        "Mark Addressed with a photo saves it under /static/uploads and references it from the logged entry",
+        photo_address_response.status_code == 303 and photo_url is not None and photo_saved_on_disk,
+    )
+    db.refresh(equipment)
+    check(
+        "a photo-attached Mark Addressed also references the photo in the equipment note",
+        photo_url is not None and photo_url in (equipment.notes or ""),
+    )
+    if photo_disk_path and os.path.exists(photo_disk_path):
+        os.remove(photo_disk_path)
+
     # --- homeowner-facing activity feed: _humanize_entry() translates a raw
     # AgentLogEntry into a plain-English line for the Homeowner View, or
     # returns None for entries that are pure internal agent-reasoning detail

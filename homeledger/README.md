@@ -142,6 +142,39 @@ surface in a **Needs Attention** section at the top of the dashboard, above
 the historical ledger, so a stale issue doesn't just quietly sit in a
 table waiting to be scrolled past.
 
+### Homeowner controls on Needs Attention: Mark Addressed and Snooze
+
+Each item in **Needs Attention** has two homeowner-initiated controls,
+both structurally scoped to the session's own home the same way
+`resolve_flag` and `dispatch_nudge` are (`POST /flag/{id}/address` and
+`POST /flag/{id}/snooze` in `app/main.py`):
+
+- **Mark Addressed** -- resolves the flag immediately (`status="resolved"`).
+  This is a first-party homeowner action, not the same threat model as an
+  agent being talked into resolving a flag via injected equipment-notes
+  text (see the `[unhappy: adversarial]` evals), so it's honored right
+  away rather than routed through an agent's own judgment. Optional typed
+  details and/or a photo can be attached as evidence: if the flag is
+  equipment-linked, the details get appended to that equipment's `notes`
+  in the same `[Tick N] ...` convention the scripted world events already
+  use, so the Equipment/Coverage agents actually see this evidence on the
+  *next* tick instead of it disappearing into an audit log nobody reads.
+  A photo is stored under `app/static/uploads/` and linked from both the
+  logged `flag_addressed` entry and the equipment note -- **stored and
+  referenced, not analyzed** (`MOCKED`, same convention as the rest of
+  this app's external integrations). A real vision pass -- the agent
+  actually looking at the photo via the Anthropic API's image input on
+  the next tick -- is a real, buildable upgrade, and a plausible
+  monetizable premium tier in production, but adds a real API call's
+  cost/latency to that tick, so it's deliberately out of scope here.
+- **Snooze** -- suppresses the item from Needs Attention for a
+  homeowner-chosen number of ticks (`LedgerFlag.snoozed_until_tick`),
+  without resolving it. The flag stays open/escalated underneath; it
+  simply stops resurfacing until `home.current_tick` reaches that value,
+  at which point it reappears automatically on the next page load -- no
+  extra bookkeeping, since the dashboard route recomputes this filter
+  fresh every render.
+
 ### Tax appeal banner and testing the insurance flow
 
 If the latest `tax_appeal_event` recommends an appeal, that banner also

@@ -43,9 +43,6 @@
       </div>
     </div>
 
-    {% set open_flags = flags | selectattr("status.value", "equalto", "open") | list %}
-    {% set escalated_flags = open_flags | selectattr("escalated") | list %}
-
     <div class="stat-strip">
       <div class="stat">
         <p class="stat-label">Est. market value</p>
@@ -84,6 +81,18 @@
             {% if f.tick_raised is not none %}
             &middot; open {{ home.current_tick - f.tick_raised }} ticks with no resolving action
             {% endif %}
+          </div>
+          <div class="needs-attention-actions mt-2">
+            <form action="/flag/{{ f.id }}/address" method="post" enctype="multipart/form-data" class="quick-form needs-attention-address-form">
+              <input type="text" name="details" placeholder="What did you do about it? (optional)">
+              <input type="file" name="photo" accept="image/*" class="photo-input" title="Attach a photo (optional)">
+              <button type="submit" class="btn btn-primary btn-sm">Mark Addressed</button>
+            </form>
+            <form action="/flag/{{ f.id }}/snooze" method="post" class="quick-form needs-attention-snooze-form">
+              <input type="number" name="ticks" value="3" min="1" max="52" title="Snooze for this many ticks">
+              <span class="text-muted small">ticks</span>
+              <button type="submit" class="btn btn-secondary btn-sm">Snooze</button>
+            </form>
           </div>
         </div>
       </div>
