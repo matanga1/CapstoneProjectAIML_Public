@@ -142,6 +142,12 @@ class LedgerFlag(Base):
     flag_type = Column(String(20), nullable=True, default=FlagType.other.value)
     tick_raised = Column(Integer, nullable=True)
     escalated = Column(Boolean, nullable=False, default=False)
+    # Plain Integer (not a DateTime/interval) because this whole system's
+    # clock is the tick counter, not the wall clock -- "snoozed 3 ticks"
+    # means "don't resurface until home.current_tick >= this value",
+    # mirroring tick_raised/current_tick elsewhere. Auto-migrates fine via
+    # db._add_missing_columns() since it's a plain column, not an Enum.
+    snoozed_until_tick = Column(Integer, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     resolved_at = Column(DateTime, nullable=True)
 

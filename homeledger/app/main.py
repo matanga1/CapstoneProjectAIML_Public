@@ -1,9 +1,10 @@
 import json
+import os
 import secrets
 import time
 from datetime import datetime
 
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -17,6 +18,7 @@ from app.models import (
     ConfidenceLevel,
     EngagementProfile,
     Equipment,
+    FlagStatus,
     Home,
     InsurancePolicy,
     LedgerFlag,
@@ -27,6 +29,17 @@ from app.models import (
 from app.seed import escalate_stale_flags, inject_tick_world_event
 from app.tools import mock_tools
 from app.utils import parse_flexible_date
+
+UPLOADS_DIR = "app/static/uploads"
+# Whatever a homeowner attaches as evidence when marking something addressed
+# gets stored here and served back via the existing /static mount --
+# MOCKED in the same sense as the rest of this app's external integrations:
+# the photo is stored and referenced, not analyzed. A real vision pass
+# (the agent actually looking at the photo via the Anthropic API's image
+# input on the next tick) is a real, buildable upgrade -- and a plausible
+# premium/monetizable tier in production -- but adds a real API call's
+# cost/latency to that tick, so it's deliberately out of scope here.
+ALLOWED_PHOTO_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 
 app = FastAPI(title="HomeLedger")
 app.add_middleware(SessionMiddleware, secret_key=settings.SECRET_KEY)
@@ -81,6 +94,16 @@ def _humanize_entry(entry: AgentLogEntry) -> str | None:
         return "You started a property tax appeal."
     if t == "nudge_response":
         return "You marked a nudge as being handled." if c.get("response") == "engaged" else "You dismissed a nudge."
+    if t == "flag_addressed":
+        title = c.get("title") or "an item"
+        detail_txt = f" — \"{c.get('details')}\"" if c.get("details") else ""
+        photo_txt = " (photo attached)" if c.get("photo_url") else ""
+        return f"You marked '{title}' as addressed{detail_txt}{photo_txt}."
+    if t == "flag_snoozed":
+        title = c.get("title") or "an item"
+        ticks = c.get("ticks")
+        ticks_txt = f" for {ticks} tick(s)" if ticks else ""
+        return f"You snoozed '{title}'{ticks_txt}."
     return None
 
 
@@ -106,6 +129,7 @@ def _visible_messages(conversation: list) -> list[dict]:
 @app.on_event("startup")
 def on_startup() -> None:
     init_db()
+    os.makedirs(UPLOADS_DIR, exist_ok=True)
 
 
 @app.get("/")
@@ -144,6 +168,17 @@ def dashboard(request: Request):
             if text:
                 homeowner_feed.append({"entry": entry, "text": text})
 
+        open_flags = [f for f in flags if f.status == FlagStatus.open]
+        # A snoozed flag stays escalated/open underneath -- snoozing just
+        # suppresses it from Needs Attention until home.current_tick
+        # reaches snoozed_until_tick, at which point this filter naturally
+        # lets it back in on the next page render, no extra bookkeeping.
+        escalated_flags = [
+            f
+            for f in open_flags
+            if f.escalated and not (f.snoozed_until_tick is not None and f.snoozed_until_tick > home.current_tick)
+        ]
+
         latest_tick_timing = (
             db.query(AgentLogEntry)
             .filter_by(home_id=home.id, entry_type="tick_timing")
@@ -177,6 +212,8 @@ def dashboard(request: Request):
                 "home": home,
                 "equipment": equipment,
                 "flags": flags,
+                "open_flags": open_flags,
+                "escalated_flags": escalated_flags,
                 "tasks": tasks,
                 "repair_records": repair_records,
                 "engagement_profile": engagement_profile,
@@ -461,6 +498,127 @@ def start_tax_appeal(request: Request):
                     "event": "tax_appeal_started",
                     "description": "Homeowner started a property tax appeal from the dashboard.",
                     "status": "submitted",
+                },
+            )
+        )
+        db.commit()
+        return RedirectResponse("/", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/flag/{flag_id}/address")
+async def address_flag(
+    request: Request,
+    flag_id: int,
+    details: str = Form(""),
+    photo: UploadFile | None = File(None),
+):
+    """Lets a homeowner directly confirm a Needs Attention item is handled,
+    optionally attaching evidence (typed details and/or a photo). This is
+    a first-party, session-scoped homeowner action, not the same threat
+    model as an agent being talked into resolving a flag via injected
+    equipment-notes text (see the adversarial eval scenarios) -- so it's
+    honored immediately here rather than routed through an agent's own
+    resolve_flag judgment. If details are provided and the flag is
+    equipment-linked, they're appended to that equipment's notes in the
+    same "[Tick N] ..." convention the scripted world events already use,
+    so the Equipment/Coverage agents actually see this evidence on the
+    next tick instead of it disappearing into an audit log nobody reads."""
+    home_id = request.session.get("home_id")
+    if not home_id:
+        return RedirectResponse("/onboarding", status_code=303)
+
+    db = SessionLocal()
+    try:
+        flag = db.get(LedgerFlag, flag_id)
+        if flag is None or flag.home_id != home_id:
+            return RedirectResponse("/?error=No+flag+with+that+id+for+this+home", status_code=303)
+        home = db.get(Home, home_id)
+
+        photo_url = None
+        if photo is not None and photo.filename:
+            ext = os.path.splitext(photo.filename)[1].lower()
+            if ext not in ALLOWED_PHOTO_EXTENSIONS:
+                return RedirectResponse("/?error=Unsupported+photo+type", status_code=303)
+            contents = await photo.read()
+            if len(contents) > 8 * 1024 * 1024:
+                return RedirectResponse("/?error=Photo+too+large+(8MB+max)", status_code=303)
+            safe_name = f"flag{flag.id}_{secrets.token_hex(6)}{ext}"
+            with open(os.path.join(UPLOADS_DIR, safe_name), "wb") as fh:
+                fh.write(contents)
+            photo_url = f"/static/uploads/{safe_name}"
+
+        details = details.strip()
+
+        if flag.equipment_id:
+            equipment = db.get(Equipment, flag.equipment_id)
+            if equipment is not None:
+                note = f"\n[Tick {home.current_tick}] Homeowner marked '{flag.title}' addressed: {details or '(no details provided)'}"
+                if photo_url:
+                    note += f" Photo attached: {photo_url}"
+                equipment.notes = (equipment.notes or "") + note
+                db.add(equipment)
+
+        flag.status = FlagStatus.resolved
+        flag.resolved_at = datetime.utcnow()
+        db.add(flag)
+
+        db.add(
+            AgentLogEntry(
+                home_id=home_id,
+                agent_name="homeowner",
+                tick=home.current_tick,
+                entry_type="flag_addressed",
+                content={
+                    "flag_id": flag.id,
+                    "title": flag.title,
+                    "details": details or None,
+                    "photo_url": photo_url,
+                },
+            )
+        )
+        db.commit()
+        return RedirectResponse("/", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/flag/{flag_id}/snooze")
+def snooze_flag(request: Request, flag_id: int, ticks: int = Form(3)):
+    """Lets a homeowner suppress a Needs Attention item from resurfacing
+    for a homeowner-chosen number of ticks, without resolving it -- for
+    "I know about it, I'll deal with it later" rather than "this is
+    actually fixed." The flag stays open/escalated underneath; snoozing
+    only affects whether it's currently shown (see the dashboard route's
+    escalated_flags filter)."""
+    home_id = request.session.get("home_id")
+    if not home_id:
+        return RedirectResponse("/onboarding", status_code=303)
+
+    ticks = max(1, min(ticks, 52))
+
+    db = SessionLocal()
+    try:
+        flag = db.get(LedgerFlag, flag_id)
+        if flag is None or flag.home_id != home_id:
+            return RedirectResponse("/?error=No+flag+with+that+id+for+this+home", status_code=303)
+        home = db.get(Home, home_id)
+
+        flag.snoozed_until_tick = home.current_tick + ticks
+        db.add(flag)
+
+        db.add(
+            AgentLogEntry(
+                home_id=home_id,
+                agent_name="homeowner",
+                tick=home.current_tick,
+                entry_type="flag_snoozed",
+                content={
+                    "flag_id": flag.id,
+                    "title": flag.title,
+                    "ticks": ticks,
+                    "snoozed_until_tick": flag.snoozed_until_tick,
                 },
             )
         )

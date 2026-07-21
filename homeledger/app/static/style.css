@@ -626,6 +626,35 @@ tr:last-child td {
   color: var(--ink);
 }
 
+.needs-attention-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.needs-attention-address-form,
+.needs-attention-snooze-form {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.needs-attention-address-form input[type="text"] {
+  flex: 1 1 100%;
+}
+
+.needs-attention-snooze-form input[type="number"] {
+  flex: none;
+  width: 3.5rem;
+  text-align: center;
+}
+
+.photo-input {
+  flex: none;
+  max-width: 11rem;
+  font-size: 0.78rem;
+  padding: 0.3rem 0.4rem !important;
+}
+
 @media (max-width: 600px) {
   .form-grid {
     grid-template-columns: 1fr;
