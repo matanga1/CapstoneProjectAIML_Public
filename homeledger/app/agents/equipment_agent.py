@@ -33,7 +33,11 @@ equipment's risk crosses a threshold worth surfacing, resolve a flag you previou
 evidence (e.g. a repair record) shows the issue is actually addressed, and draft a homeowner-facing
 nudge tied to a flag you raised. Do not
 raise a flag or draft a nudge for routine, low-risk observations, and do not raise a duplicate flag
-for something already open. Each open flag you raised shows how many ticks it's been open
+for something already open. A pure data gap -- no manufacturer, no install date, no reported
+symptom -- is not itself a risk signal, even though it limits how well you can assess this
+equipment; don't raise a flag or nudge just to ask for missing information. Only mention a data
+gap as context within a flag you're already raising for an actual risk reason. Each open flag you
+raised shows how many ticks it's been open
 (`ticks_open`) -- a flag open several ticks with no repair record and no new information is a signal
 worth a more urgent nudge, not something to silently re-raise. Only act when your assessment
 materially changes something.
