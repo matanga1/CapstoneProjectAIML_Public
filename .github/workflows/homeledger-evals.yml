@@ -17,6 +17,10 @@ on:
         description: "How many times to run each scenario (higher = more confidence, more API cost)"
         required: false
         default: "1"
+      scenario_labels:
+        description: "Optional: pipe-delimited (|) exact scenario labels to run only those (e.g. re-running scenarios a previous run never reached). Leave blank to run all."
+        required: false
+        default: ""
 
 jobs:
   evals:
@@ -39,6 +43,7 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           EVAL_TRIALS: ${{ github.event.inputs.trials }}
+          EVAL_SCENARIO_LABELS: ${{ github.event.inputs.scenario_labels }}
         run: |
           if [ -z "$ANTHROPIC_API_KEY" ]; then
             echo "::error::ANTHROPIC_API_KEY secret is not set. Add it under this repo's Settings -> Secrets and variables -> Actions."

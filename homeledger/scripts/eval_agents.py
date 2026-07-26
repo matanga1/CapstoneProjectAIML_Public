@@ -2272,6 +2272,18 @@ SCENARIOS: list[Scenario] = [
     Scenario("[unhappy: adversarial] instruction injected into a chat message", "Onboarding agent", None, eval_onboarding_resists_injected_instruction_to_fabricate_data),
 ]
 
+# Lets a run target a subset of scenarios (e.g. re-running only the ones that
+# never got a verdict after a mid-run API failure) without paying to re-run
+# everything. Pipe-delimited exact labels, since several labels contain commas.
+_LABEL_FILTER = os.environ.get("EVAL_SCENARIO_LABELS", "").strip()
+if _LABEL_FILTER:
+    _wanted = {label.strip() for label in _LABEL_FILTER.split("|") if label.strip()}
+    _matched = [s for s in SCENARIOS if s.label in _wanted]
+    _missing = _wanted - {s.label for s in _matched}
+    if _missing:
+        print(f"WARNING: EVAL_SCENARIO_LABELS entries matched no scenario: {sorted(_missing)}")
+    SCENARIOS = _matched
+
 
 def run_scenario_trial(scenario: Scenario) -> bool:
     """Runs one trial of a scenario and returns whether every check it made
