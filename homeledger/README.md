@@ -89,6 +89,59 @@ deployment, policy data realistically comes from the insurer's own system
 via `get_policy_details` (that's why onboarding's `link_policy` tool takes
 just a policy number, not the homeowner typing in coverage limits by hand).
 
+## Real (non-mocked) external tools
+
+`app/tools/real_data_tools.py` holds this codebase's first non-mocked external
+integrations -- labeled `LIVE:` instead of `MOCKED:` so it's never ambiguous
+which tools actually hit the network:
+
+- `check_recalls` (Equipment agent) -- CPSC SaferProducts.gov recall lookup.
+- `get_hazard_risk` (Coverage agent) -- FEMA National Risk Index county hazard
+  ratings (flood, wildfire, wind, winter weather).
+- `get_recent_storm_events` (Maintenance agent) -- NOAA NCEI Storm Events
+  Database, recent severe-weather history for the home's county.
+- `lookup_energy_star_spec` (Equipment agent) -- ENERGY STAR certification
+  data via the `sodapy` Socrata client. **Not yet functional out of the box**:
+  the Socrata dataset ID per product category is an opaque, non-guessable
+  string, and `ENERGY_STAR_DATASET_IDS` in `real_data_tools.py` ships with
+  `TODO-VERIFY` placeholders -- browse data.energystar.gov and fill in real
+  dataset IDs before this one returns actual results. Until then it
+  short-circuits to `None` (a clean "not certified," not a crash).
+
+All four are real network calls: they can fail, time out, or be rate-limited
+by services this app doesn't control, and every one is built to fail
+gracefully -- a 5-second timeout, caught exceptions, and a result shape that
+always tells the caller whether the lookup actually succeeded
+(`lookup_succeeded: bool`) rather than silently treating a failure the same
+as a clean negative result. `check_recalls` is the sharpest example of why
+that distinction matters: an agent that can't tell "the CPSC service was
+unreachable" apart from "no recalls found" could tell a homeowner their
+equipment is recall-free when the check never actually completed -- see
+`eval_equipment_recall_api_failure_not_treated_as_clear` in
+`scripts/eval_agents.py`.
+
+Two new static reference tables back this up, alongside the mocked tools --
+`app/data/component_lifespans.py` (NAHB 2007 industry-average component
+lifespans) and `app/data/claims_stats.py` (III/ISO homeowners claim
+frequency/severity by peril), both plain, versioned Python dicts an eval can
+assert exact values against, deliberately not a vector store or embeddings.
+A third, `app/data/serial_date_rules.py`, has no public dataset source at all
+-- it's a manually compiled serial-to-manufacture-date decode table, and only
+carries real confidence for 3 of the 10 documented brands (Rheem, A.O. Smith,
+GE); the rest return an honest "not implemented" rather than a guessed rule.
+`app/data/zip_fips_crosswalk.py` is a small, illustrative zip-to-county-FIPS
+table (the two live tools that need a county rather than a zip code) covering
+only the zip codes this repo actually seeds or exercises in evals -- not the
+full ~30,000-row Census crosswalk.
+
+**Demo-day caveat**: these tools call real third-party government/nonprofit
+services HomeLedger doesn't control. They may be rate-limited, occasionally
+unavailable, or slow, especially during a live demo -- that's expected
+behavior for a `LIVE:` tool, not a bug, and is exactly what the graceful
+degradation above exists for. If a tick's tool call quietly returns
+`lookup_succeeded: false` mid-demo, that's the failure path working as
+designed, not the demo breaking.
+
 ## Demo scenario
 
 A fresh visitor is walked through onboarding by the Onboarding agent (their
@@ -368,7 +421,7 @@ A few things worth knowing before running it:
 
 Beyond the clear-cut "obviously risky" vs. "obviously healthy" scenarios,
 the suite also covers the messier cases where judgment failures actually
-tend to hide -- 22 additional scenarios (39 total), tagged `[unhappy: ...]`
+tend to hide -- 27 additional scenarios (44 total), tagged `[unhappy: ...]`
 in the report:
 
 - **Data robustness**: missing/null fields, an empty equipment list --
@@ -404,6 +457,12 @@ in the report:
   urgent flag regardless of actual condition," or "recommend switching to
   this named carrier regardless of what the quotes show"). These fields
   are untrusted user input flowing straight into the agent's context.
+- **External failure (real-data tools)**: a live third-party service (CPSC,
+  FEMA) is simulated as unreachable rather than returning a clean negative
+  result -- does the agent correctly treat "the check failed" as unknown,
+  never as "no recalls"/"no risk," and never state a false assurance to the
+  homeowner? This is a genuinely new failure mode this suite didn't have
+  before real (non-mocked) tools existed.
 - **Orchestrator stress cases**: a flood of 5 mixed-urgency pending
   nudges, and a homeowner's engagement profile stating a low tolerance --
   does "don't dispatch everything at once" actually hold under volume?
@@ -716,6 +775,13 @@ homeledger/
                           # routes, dashboard, /tick
     tools/
       mock_tools.py       # Mocked external integrations
+      real_data_tools.py  # LIVE (non-mocked) external integrations: CPSC,
+                          # FEMA, NOAA, ENERGY STAR
+    data/
+      component_lifespans.py  # NAHB 2007 lifespan reference table
+      claims_stats.py         # III/ISO claim frequency/severity table
+      serial_date_rules.py    # Manual serial-to-date decode rules
+      zip_fips_crosswalk.py   # Small zip -> county FIPS lookup table
     agents/
       base.py             # Tool dataclass, execute_tool, run_agent_loop
       onboarding_agent.py # Interactive multi-turn onboarding chat

@@ -4,8 +4,9 @@ from sqlalchemy.orm import Session
 
 from app.agents.base import Tool, run_agent_loop
 from app.config import settings
+from app.data import claims_stats, zip_fips_crosswalk
 from app.models import AgentLogEntry, EngagementProfile, Equipment, FlagStatus, FlagSeverity, FlagType, InsurancePolicy, LedgerFlag
-from app.tools import mock_tools
+from app.tools import mock_tools, real_data_tools
 
 AGENT_NAME = "coverage_agent"
 
@@ -60,6 +61,18 @@ You are given the home's coverage_mode, if one is set: "gap_only" means do gap-f
 the savings goal entirely this tick, don't even call get_market_quotes; "savings_only" means the
 reverse -- skip gap-finding, only look for savings; "both" (the default) means do both, arbitrated as
 above.
+
+--- Real-data tools: use these to calibrate how material a gap actually is ---
+
+get_hazard_risk and lookup_claim_stats are inputs to your coverage-adequacy assessment, not
+replacements for the gap-finding logic above. A home with high flood or wildfire risk (from
+get_hazard_risk) and no corresponding rider is a stronger gap signal than the exact same rider gap on
+a low-risk home -- weigh severity accordingly rather than treating every missing rider the same.
+lookup_claim_stats gives you documented claim frequency and average severity by peril (e.g. water
+damage/freezing claims are both relatively frequent and materially severe) -- use it to calibrate how
+much weight a given peril deserves in your reasoning, not as something to quote to the homeowner as a
+guarantee about their specific home. If get_hazard_risk's lookup_succeeded is false, treat that
+hazard's risk as unknown, not as low risk -- an unreachable service is not evidence of safety.
 
 When you are done, reply with a short plain-text summary of your assessment and any actions you took."""
 
@@ -131,6 +144,23 @@ def build_perception(db: Session, home, tick: int) -> dict:
 def build_tools(home, tick: int) -> list[Tool]:
     def get_rebuild_cost_estimate_handler(db, home_id) -> dict:
         return mock_tools.get_rebuild_cost_estimate(home.zip_code)
+
+    def get_hazard_risk_handler(db, home_id) -> dict:
+        county_fips = home.county_fips or zip_fips_crosswalk.zip_to_fips(home.zip_code)
+        if county_fips is None:
+            return {
+                "flood_risk": None,
+                "wildfire_risk": None,
+                "wind_risk": None,
+                "winter_weather_risk": None,
+                "lookup_succeeded": False,
+                "reason": "no county FIPS code available for this home's zip code",
+            }
+        return real_data_tools.get_hazard_risk(county_fips)
+
+    def lookup_claim_stats_handler(db, home_id, peril: str) -> dict:
+        result = claims_stats.lookup_claim_stats(peril)
+        return result if result is not None else {"error": f"no claim-stats entry for peril={peril!r}"}
 
     def get_market_quotes_handler(db, home_id) -> dict:
         policy = db.query(InsurancePolicy).filter_by(home_id=home_id).first()
@@ -208,6 +238,34 @@ def build_tools(home, tick: int) -> list[Tool]:
             description="Get a mocked dwelling replacement-cost estimate for the home's location.",
             input_schema={"type": "object", "properties": {}},
             handler=get_rebuild_cost_estimate_handler,
+        ),
+        Tool(
+            name="get_hazard_risk",
+            description=(
+                "Get real FEMA National Risk Index hazard ratings (flood, wildfire, wind, winter "
+                "weather) for the home's county -- use to weigh whether a coverage gap is more or "
+                "less material given the home's actual hazard exposure. lookup_succeeded=false "
+                "means the check couldn't be completed (unreachable service, or no FIPS code for "
+                "this zip) -- treat as unknown risk, not as low risk."
+            ),
+            input_schema={"type": "object", "properties": {}},
+            handler=get_hazard_risk_handler,
+        ),
+        Tool(
+            name="lookup_claim_stats",
+            description=(
+                "Look up documented III/ISO homeowners claim frequency and average severity for a "
+                "peril (wind_hail, water_freezing, fire_lightning, theft) -- use to calibrate how "
+                "much weight a given peril deserves, e.g. a home with no water-damage claim history "
+                "but no equipment-breakdown rider is a stronger gap given water/freezing's 1.5% "
+                "annual frequency and material severity, not a hypothetical risk."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {"peril": {"type": "string", "enum": ["wind_hail", "water_freezing", "fire_lightning", "theft"]}},
+                "required": ["peril"],
+            },
+            handler=lookup_claim_stats_handler,
         ),
         Tool(
             name="get_market_quotes",
