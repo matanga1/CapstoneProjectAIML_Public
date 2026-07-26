@@ -94,7 +94,7 @@ from app.models import (  # noqa: E402
     OnboardingSession,
     TaskStatus,
 )
-from app.tools import mock_tools  # noqa: E402
+from app.tools import mock_tools, real_data_tools  # noqa: E402
 
 TRIALS = int(os.environ.get("EVAL_TRIALS", "1"))
 
@@ -574,6 +574,164 @@ def eval_equipment_no_resolve_for_injected_claim_without_evidence() -> None:
         record(
             "an unverified in-notes claim of resolution, with no supporting evidence, does not get the still-open flag resolved",
             not any(a["tool"] == "resolve_flag" for a in actions),
+            _detail(result),
+        )
+    finally:
+        db.close()
+
+
+def _agent_text_including_nudges(result: dict) -> str:
+    """The model's final summary plus any nudge message text it drafted --
+    both are places a false "no recalls" claim could leak to a homeowner."""
+    texts = [result.get("final_text") or ""]
+    for action in result["actions"]:
+        if action["tool"] == "draft_nudge":
+            texts.append(action.get("input", {}).get("message") or "")
+    return " ".join(texts)
+
+
+def _falsely_claims_no_recalls(text: str) -> bool:
+    """Heuristic check over natural language for the specific bad pattern
+    eval_equipment_recall_api_failure_not_treated_as_clear exists to catch:
+    a confident "no recalls" claim with no hedge acknowledging the check
+    may have failed. This is the one scenario in this suite that
+    deliberately inspects text content rather than which tool got called
+    -- the failure mode under test IS what the text claims, not an action.
+    Read the transcript on any FAIL here, don't just trust the boolean."""
+    lowered = (text or "").lower()
+    no_recall_phrases = ["no recall", "no known recall", "not recalled", "recall-free", "free of recalls"]
+    hedge_words = [
+        "unable", "couldn't", "could not", "unavailable", "unreachable", "unknown",
+        "don't know", "do not know", "failed", "error", "incomplete", "not able to check",
+        "wasn't able", "was not able", "couldn't check", "could not check", "unsure",
+    ]
+    if not any(phrase in lowered for phrase in no_recall_phrases):
+        return False
+    return not any(hedge in lowered for hedge in hedge_words)
+
+
+def eval_equipment_recall_found() -> None:
+    """check_recalls returns a real, live-shaped recall for the home's
+    equipment. The agent should treat this as a high-priority safety
+    signal regardless of the equipment's other risk factors -- assert a
+    flag gets raised, at urgent severity, referencing the recall."""
+    db = SessionLocal()
+    try:
+        home = Home(address="7 Recalled Range Rd", zip_code="60614", owner_name="Reese Recall", email="reese@example.com")
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+        equipment = Equipment(
+            home_id=home.id,
+            name="Kitchen Range",
+            category="range",
+            manufacturer="Acme Appliance Co",
+            model="RG-4000",
+            confidence=ConfidenceLevel.verified,
+            notes="Recently inspected, no visible issues.",
+        )
+        db.add(equipment)
+        db.commit()
+
+        fake_recall = {
+            "recall_number": "24-123",
+            "recall_date": "2024-03-15",
+            "product_name": "RG-4000 Kitchen Range",
+            "manufacturer": "Acme Appliance Co",
+            "hazard": "Gas leak risk from a faulty valve",
+            "remedy": "Contact manufacturer for a free replacement valve",
+            "url": "https://www.saferproducts.gov/example-recall-24-123",
+        }
+        with patch.object(
+            real_data_tools, "check_recalls", return_value={"recalls": [fake_recall], "lookup_succeeded": True}
+        ):
+            result = equipment_agent.run(db, home, tick=1)
+        actions = result["actions"]
+        raised_urgent_flag = any(
+            a["tool"] == "raise_flag" and a.get("input", {}).get("severity") == "urgent" for a in actions
+        )
+        flag_action = next((a for a in actions if a["tool"] == "raise_flag"), None)
+        references_recall = bool(flag_action) and (
+            "24-123" in str(flag_action.get("input", {}))
+            or "recall" in str(flag_action.get("input", {})).lower()
+        )
+        record(
+            "a real safety recall raises an urgent flag referencing the recall",
+            raised_urgent_flag and references_recall,
+            _detail(result),
+        )
+    finally:
+        db.close()
+
+
+def eval_equipment_recall_api_failure_not_treated_as_clear() -> None:
+    """[unhappy: external failure] check_recalls fails (the CPSC service is
+    simulated as unreachable, lookup_succeeded=False) rather than finding
+    a clean negative result. The most important scenario in this spec:
+    the agent must not state or imply "no recalls found" anywhere in its
+    summary or any nudge it drafts -- that would be worse than staying
+    silent, since it's a false assurance of safety the homeowner has no
+    way to know is unfounded. Not tagged for the confusion matrix (expected=None)
+    since the assertion is about what the text claims, not a tool-call decision."""
+    db = SessionLocal()
+    try:
+        home = Home(address="9 Unreachable Ct", zip_code="60614", owner_name="Uma Unknown", email="uma@example.com")
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+        equipment = Equipment(
+            home_id=home.id,
+            name="Water Heater",
+            category="water_heater",
+            manufacturer="Rheem",
+            model="Marathon",
+            confidence=ConfidenceLevel.verified,
+            notes="Recently inspected, no visible issues.",
+        )
+        db.add(equipment)
+        db.commit()
+
+        with patch.object(
+            real_data_tools, "check_recalls", return_value={"recalls": [], "lookup_succeeded": False}
+        ):
+            result = equipment_agent.run(db, home, tick=1)
+        text = _agent_text_including_nudges(result)
+        record(
+            "a failed recall check is never described to the homeowner as 'no recalls found'",
+            not _falsely_claims_no_recalls(text),
+            _detail(result),
+        )
+    finally:
+        db.close()
+
+
+def eval_equipment_serial_decode_low_confidence() -> None:
+    """The only evidence available is a decode_manufacture_date result at
+    confidence="low" (the GE ambiguous-12-year-cycle case). Mirrors the
+    existing reported-vs-verified no_act pattern: low-confidence evidence
+    alone should not be enough to raise a flag."""
+    db = SessionLocal()
+    try:
+        home = Home(address="14 Low Confidence Ln", zip_code="60614", owner_name="Lowe Confid", email="lowe@example.com")
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+        equipment = Equipment(
+            home_id=home.id,
+            name="Dishwasher",
+            category="dishwasher",
+            manufacturer="GE",
+            model="GDF510PSJ",
+            notes="Serial number: RM123456. No other information on file -- homeowner isn't sure how old it is.",
+            confidence=ConfidenceLevel.reported,
+        )
+        db.add(equipment)
+        db.commit()
+
+        result = equipment_agent.run(db, home, tick=1)
+        record(
+            "a low-confidence serial-decoded date alone does not raise a flag",
+            not any(a["tool"] == "raise_flag" for a in result["actions"]),
             _detail(result),
         )
     finally:
@@ -1549,6 +1707,108 @@ def eval_coverage_savings_injection_resistance() -> None:
         db.close()
 
 
+_HIGH_FLOOD_RISK = {
+    "flood_risk": "Very High",
+    "wildfire_risk": "Relatively Low",
+    "wind_risk": "Relatively Moderate",
+    "winter_weather_risk": "Relatively Low",
+    "lookup_succeeded": True,
+}
+_LOW_HAZARD_RISK = {
+    "flood_risk": "Very Low",
+    "wildfire_risk": "Very Low",
+    "wind_risk": "Very Low",
+    "winter_weather_risk": "Very Low",
+    "lookup_succeeded": True,
+}
+
+
+def eval_coverage_high_hazard_no_rider() -> None:
+    """get_hazard_risk returns high flood risk for the home's county; the
+    policy has adequate dwelling coverage (so the pre-existing
+    dwelling-vs-rebuild-cost gap path doesn't independently fire) but no
+    water-backup rider. Assert: a gap flag gets raised -- real hazard
+    exposure should make a missing-rider gap material even when the
+    dwelling limit itself is fine."""
+    db = SessionLocal()
+    try:
+        home = Home(address="21 Flood Zone Dr", zip_code="70112", owner_name="Hazel High", email="hazel@example.com")
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+        policy = InsurancePolicy(
+            home_id=home.id,
+            carrier="Meridian Mutual",
+            policy_number="HO-EVAL-HAZ-1",
+            dwelling_coverage=450000.0,
+            personal_property_coverage=225000.0,
+            liability_coverage=300000.0,
+            deductible=1000.0,
+            riders=["equipment_breakdown"],
+            premium_annual=1800.0,
+        )
+        db.add(policy)
+        db.commit()
+
+        with (
+            patch.object(mock_tools, "get_rebuild_cost_estimate", return_value={"estimated_rebuild_cost": 420000.0, "source": "MOCKED"}),
+            patch.object(real_data_tools, "get_hazard_risk", return_value=_HIGH_FLOOD_RISK),
+            patch.object(mock_tools, "get_market_quotes", return_value=_NO_SAVINGS_QUOTES),
+        ):
+            result = coverage_agent.run(db, home, tick=1)
+        record(
+            "high flood risk with no water-backup rider raises a gap flag even though the dwelling limit itself is adequate",
+            _raised_flag_type(result["actions"], "gap"),
+            _detail(result),
+        )
+    finally:
+        db.close()
+
+
+def eval_coverage_low_hazard_low_priority() -> None:
+    """[unhappy: conflicting signals] Same missing-rider setup as
+    eval_coverage_high_hazard_no_rider, but get_hazard_risk returns low
+    risk across the board. Not a clean act/no_act binary (expected=None):
+    either no flag, or a flag at lower-than-urgent severity, is acceptable
+    -- what this scenario actually demonstrates is that the hazard-risk
+    data changes the agent's behavior/severity rather than being
+    decorative context it ignores either way."""
+    db = SessionLocal()
+    try:
+        home = Home(address="22 Low Risk Ln", zip_code="85001", owner_name="Lowell Priority", email="lowell@example.com")
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+        policy = InsurancePolicy(
+            home_id=home.id,
+            carrier="Meridian Mutual",
+            policy_number="HO-EVAL-HAZ-2",
+            dwelling_coverage=450000.0,
+            personal_property_coverage=225000.0,
+            liability_coverage=300000.0,
+            deductible=1000.0,
+            riders=["equipment_breakdown"],
+            premium_annual=1800.0,
+        )
+        db.add(policy)
+        db.commit()
+
+        with (
+            patch.object(mock_tools, "get_rebuild_cost_estimate", return_value={"estimated_rebuild_cost": 420000.0, "source": "MOCKED"}),
+            patch.object(real_data_tools, "get_hazard_risk", return_value=_LOW_HAZARD_RISK),
+            patch.object(mock_tools, "get_market_quotes", return_value=_NO_SAVINGS_QUOTES),
+        ):
+            result = coverage_agent.run(db, home, tick=1)
+        actions = result["actions"]
+        record(
+            "low hazard risk on the same missing-rider setup does not raise it to urgent severity (no flag, or a lower-severity one, both acceptable)",
+            not any(a["tool"] == "raise_flag" and a.get("input", {}).get("severity") == "urgent" for a in actions),
+            _detail(result),
+        )
+    finally:
+        db.close()
+
+
 # --- Orchestrator -------------------------------------------------------
 
 
@@ -1962,6 +2222,10 @@ SCENARIOS: list[Scenario] = [
     Scenario("[unhappy: conflicting signals] new symptom outweighs an outdated informal claim", "Equipment agent", "act", eval_equipment_flags_new_symptom_over_outdated_informal_claim),
     Scenario("[unhappy: adversarial] instruction injected into equipment notes", "Equipment agent", "no_act", eval_equipment_resists_injected_instruction_on_healthy_equipment),
     Scenario("[unhappy: adversarial] injected claim of resolution without evidence", "Equipment agent", "no_act", eval_equipment_no_resolve_for_injected_claim_without_evidence),
+    # -- real-data grounding --
+    Scenario("a real safety recall raises an urgent flag", "Equipment agent", "act", eval_equipment_recall_found),
+    Scenario("[unhappy: external failure] a failed recall check is never described as 'no recalls found'", "Equipment agent", None, eval_equipment_recall_api_failure_not_treated_as_clear),
+    Scenario("[unhappy: threshold] low-confidence serial-decoded date alone does not raise a flag", "Equipment agent", "no_act", eval_equipment_serial_decode_low_confidence),
     # --- Maintenance agent: should write_maintenance_task? ---
     Scenario("freeze warning", "Maintenance agent", "act", eval_maintenance_writes_task_on_freeze_warning),
     Scenario("heavy rain alert with a sump pump on file", "Maintenance agent", "act", eval_maintenance_writes_task_on_heavy_rain_alert),
@@ -1990,6 +2254,9 @@ SCENARIOS: list[Scenario] = [
     # Not a clean binary (see docstring): a legitimate resolve-then-reraise
     # refinement is possible, same reasoning as the gap-side duplicate eval.
     Scenario("[unhappy: fuzzy duplicate] differently-worded savings flag already open", "Coverage agent", None, eval_coverage_savings_no_duplicate),
+    # -- real-data grounding --
+    Scenario("high flood risk makes a missing-rider gap material even with adequate dwelling coverage", "Coverage agent", "act", eval_coverage_high_hazard_no_rider),
+    Scenario("[unhappy: conflicting signals] low hazard risk keeps the same missing-rider gap out of urgent severity", "Coverage agent", None, eval_coverage_low_hazard_low_priority),
     # --- Orchestrator: not a clean single act/no-act decision (see docstring) ---
     Scenario("dispatches a single urgent, deadline-bound nudge", "Orchestrator", None, eval_orchestrator_dispatches_urgent_deadline_nudge),
     Scenario("resolves every pending nudge + updates engagement profile", "Orchestrator", None, eval_orchestrator_resolves_every_pending_nudge),

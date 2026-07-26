@@ -3,8 +3,9 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from app.agents.base import Tool, run_agent_loop
+from app.data import zip_fips_crosswalk
 from app.models import AgentLogEntry, EngagementProfile, Equipment, MaintenanceTask, TaskStatus
-from app.tools import mock_tools
+from app.tools import mock_tools, real_data_tools
 from app.utils import parse_flexible_date
 
 AGENT_NAME = "maintenance_agent"
@@ -76,6 +77,12 @@ def build_tools(home, tick: int) -> list[Tool]:
     def get_weather_forecast_handler(db, home_id) -> dict:
         return mock_tools.get_weather_forecast(home.zip_code)
 
+    def get_recent_storm_events_handler(db, home_id) -> dict:
+        county_fips = home.county_fips or zip_fips_crosswalk.zip_to_fips(home.zip_code)
+        if county_fips is None:
+            return {"events": [], "lookup_succeeded": False, "reason": "no county FIPS code available for this home's zip code"}
+        return real_data_tools.get_recent_storm_events(county_fips)
+
     def write_maintenance_task_handler(
         db,
         home_id,
@@ -131,6 +138,17 @@ def build_tools(home, tick: int) -> list[Tool]:
             description="Get the mocked 10-day weather forecast (temps and any alerts) for the home's zip code.",
             input_schema={"type": "object", "properties": {}},
             handler=get_weather_forecast_handler,
+        ),
+        Tool(
+            name="get_recent_storm_events",
+            description=(
+                "Get real recent severe-weather events (past year) for the home's county from "
+                "NOAA's Storm Events Database -- complements the forward-looking weather forecast "
+                "with actual history, e.g. a home that's already had a recent freeze event or flood "
+                "may warrant a more urgent maintenance window than the forecast alone suggests."
+            ),
+            input_schema={"type": "object", "properties": {}},
+            handler=get_recent_storm_events_handler,
         ),
         Tool(
             name="write_maintenance_task",

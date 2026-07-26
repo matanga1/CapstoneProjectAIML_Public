@@ -53,6 +53,13 @@ class Home(Base):
     # means "use the deployment's COVERAGE_MODE_DEFAULT", so flipping that
     # one setting moves every home that hasn't been explicitly pinned.
     coverage_mode = Column(String(20), nullable=True, default="both")
+    # County FIPS code (5-digit state+county), the native key for the FEMA
+    # National Risk Index and NOAA Storm Events lookups -- zip_code isn't
+    # enough for those APIs. Usually unset; resolved on the fly from
+    # zip_code via app.data.zip_fips_crosswalk when a tool needs it, rather
+    # than backfilled eagerly. Plain String, same auto-migration reasoning
+    # as coverage_mode/flag_type.
+    county_fips = Column(String(5), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

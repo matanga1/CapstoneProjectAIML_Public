@@ -7,3 +7,5 @@ anthropic==0.116.0
 python-dotenv==1.0.1
 itsdangerous==2.2.0
 psycopg2-binary==2.9.10
+requests==2.32.3
+sodapy==2.2.0

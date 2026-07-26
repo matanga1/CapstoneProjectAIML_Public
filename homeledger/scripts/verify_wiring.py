@@ -16,6 +16,8 @@ import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import requests
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ["DATABASE_URL"] = "sqlite:///./data/verify_wiring_tmp.db"
 
@@ -45,8 +47,9 @@ from app.models import (  # noqa: E402
     OnboardingSession,
     RepairRecord,
 )
+from app.data import claims_stats, component_lifespans, serial_date_rules, zip_fips_crosswalk  # noqa: E402
 from app.seed import escalate_stale_flags, inject_tick_world_event, seed  # noqa: E402
-from app.tools import mock_tools  # noqa: E402
+from app.tools import mock_tools, real_data_tools  # noqa: E402
 
 PASS = "PASS"
 FAIL = "FAIL"
@@ -828,6 +831,92 @@ def main():
     for internal_type in ("perceive", "plan", "tool_call", "tool_result", "decision", "tick_timing"):
         hidden_text = _humanize_entry(SimpleNamespace(entry_type=internal_type, content={"anything": "here"}))
         check(f"_humanize_entry hides internal '{internal_type}' entries from the homeowner feed", hidden_text is None)
+
+    # --- real-data grounding: each new tool is registered on the correct agent ---
+    equipment_tool_names = {t.name for t in equipment_agent.build_tools(home, tick)}
+    check(
+        "check_recalls, lookup_energy_star_spec, lookup_lifespan, decode_manufacture_date are all registered on the Equipment agent",
+        {"check_recalls", "lookup_energy_star_spec", "lookup_lifespan", "decode_manufacture_date"} <= equipment_tool_names,
+    )
+    coverage_tool_names = {t.name for t in coverage_agent.build_tools(home, tick)}
+    check(
+        "get_hazard_risk and lookup_claim_stats are registered on the Coverage agent",
+        {"get_hazard_risk", "lookup_claim_stats"} <= coverage_tool_names,
+    )
+    maintenance_tool_names = {t.name for t in maintenance_agent.build_tools(home, tick)}
+    check("get_recent_storm_events is registered on the Maintenance agent", "get_recent_storm_events" in maintenance_tool_names)
+
+    # --- static reference tables: exact-value lookups -- the actual payoff
+    # of using tables instead of a vector store is that this is possible ---
+    check(
+        "lookup_lifespan returns the exact NAHB 2007 entry for water_heater_gas",
+        component_lifespans.lookup_lifespan("water_heater_gas") == {"years_low": 8, "years_high": 12, "source": "NAHB 2007"},
+    )
+    check(
+        "lookup_lifespan returns the exact NAHB 2007 entry for roof_asphalt_shingle",
+        component_lifespans.lookup_lifespan("roof_asphalt_shingle") == {"years_low": 20, "years_high": 25, "source": "NAHB 2007"},
+    )
+    check("lookup_lifespan returns None for an unknown component_type", component_lifespans.lookup_lifespan("not_a_real_component") is None)
+    check(
+        "lookup_claim_stats returns the exact III/ISO entry for fire_lightning",
+        claims_stats.lookup_claim_stats("fire_lightning") == {"annual_frequency_pct": 0.23, "avg_severity_usd": 88000, "source": "III/ISO, 2019-2023 5yr avg"},
+    )
+    check(
+        "lookup_claim_stats returns the exact III/ISO entry for wind_hail",
+        claims_stats.lookup_claim_stats("wind_hail") == {"annual_frequency_pct": 2.8, "avg_severity_usd": None, "source": "III/ISO, 2019-2023 5yr avg"},
+    )
+    check("lookup_claim_stats returns None for an unknown peril", claims_stats.lookup_claim_stats("meteor_strike") is None)
+    check("zip_to_fips resolves a known zip to the exact county FIPS code", zip_fips_crosswalk.zip_to_fips("62704") == "17167")
+    check("zip_to_fips returns None for an unmapped zip", zip_fips_crosswalk.zip_to_fips("99999") is None)
+
+    # --- serial_date_rules: confidence is always present, and the three
+    # implemented brands decode correctly ---
+    rheem_decode = serial_date_rules.decode_manufacture_date("Rheem", "0619ABC123")
+    check(
+        "decode_manufacture_date decodes a well-formed Rheem serial's MMYY to the exact date, at medium confidence",
+        rheem_decode == {"estimated_date": "2019-06-01", "confidence": "medium", "source": "manual rule"},
+    )
+    unimplemented_decode = serial_date_rules.decode_manufacture_date("Whirlpool", "M8123456")
+    check(
+        "decode_manufacture_date returns confidence=None for a brand with no implemented rule, rather than guessing",
+        unimplemented_decode == {"estimated_date": None, "confidence": None, "source": "manual rule"},
+    )
+
+    # --- lookup_energy_star_spec: short-circuits cleanly without a network
+    # call while ENERGY_STAR_DATASET_IDS entries are still TODO-VERIFY ---
+    check(
+        "lookup_energy_star_spec returns None for a product_type with an unverified dataset ID, without attempting a network call",
+        real_data_tools.lookup_energy_star_spec("water_heater", "Rheem", "Marathon") is None,
+    )
+
+    # --- timeout/failure handling: a simulated connection failure must be
+    # caught, not raised, for every live tool -- this is deliberately a
+    # *simulated* failure (patching requests.get) rather than relying on
+    # this sandbox's own network restrictions, since verify_wiring.py also
+    # runs in CI, where these hosts may well be reachable ---
+    simulated_failure = requests.exceptions.ConnectTimeout("simulated connection failure for verify_wiring.py")
+    with patch.object(requests, "get", side_effect=simulated_failure):
+        recalls_result = real_data_tools.check_recalls("Rheem", "Marathon")
+        check(
+            "check_recalls catches a simulated connection failure and returns lookup_succeeded=False rather than raising",
+            recalls_result == {"recalls": [], "lookup_succeeded": False},
+        )
+        hazard_result = real_data_tools.get_hazard_risk("17167")
+        check(
+            "get_hazard_risk catches a simulated connection failure and returns lookup_succeeded=False rather than raising",
+            hazard_result["lookup_succeeded"] is False and hazard_result["flood_risk"] is None,
+        )
+        storm_result = real_data_tools.get_recent_storm_events("17167")
+        check(
+            "get_recent_storm_events catches a simulated connection failure and returns lookup_succeeded=False rather than raising",
+            storm_result == {"events": [], "lookup_succeeded": False},
+        )
+
+    # --- _parse_noaa_damage: pure string-parsing logic, worth locking in
+    # directly given how fiddly NOAA's 'K'/'M'/'B' suffix encoding is ---
+    check("_parse_noaa_damage parses '25.00K' as 25000.0", real_data_tools._parse_noaa_damage("25.00K") == 25000.0)
+    check("_parse_noaa_damage parses '1.50M' as 1500000.0", real_data_tools._parse_noaa_damage("1.50M") == 1500000.0)
+    check("_parse_noaa_damage returns None for an empty string", real_data_tools._parse_noaa_damage("") is None)
 
     # --- orchestrator no-ops cleanly when there's nothing pending ---
     empty_run_result = orchestrator.run(db, home, tick)

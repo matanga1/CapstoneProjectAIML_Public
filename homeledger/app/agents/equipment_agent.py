@@ -3,8 +3,9 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from app.agents.base import Tool, run_agent_loop
+from app.data import component_lifespans, serial_date_rules
 from app.models import AgentLogEntry, Equipment, EngagementProfile, FlagSeverity, FlagStatus, FlagType, LedgerFlag, RepairRecord
-from app.tools import mock_tools
+from app.tools import mock_tools, real_data_tools
 
 AGENT_NAME = "equipment_agent"
 
@@ -25,14 +26,34 @@ about how often and how urgently this homeowner tolerates being contacted. Use i
 tone and urgency of anything you draft.
 
 Use your tools to: look up manufacturer specs, get contractor quotes when repair/replacement cost
-is relevant to your assessment, raise a ledger flag when an equipment's risk crosses a threshold
-worth surfacing, resolve a flag you previously raised once new evidence (e.g. a repair record) shows
-the issue is actually addressed, and draft a homeowner-facing nudge tied to a flag you raised. Do not
+is relevant to your assessment, check for safety recalls whenever a piece of equipment has a
+manufacturer and model on file (do this routinely, not only when something already looks wrong -- a
+recall is exactly the kind of risk that doesn't show up any other way), raise a ledger flag when an
+equipment's risk crosses a threshold worth surfacing, resolve a flag you previously raised once new
+evidence (e.g. a repair record) shows the issue is actually addressed, and draft a homeowner-facing
+nudge tied to a flag you raised. Do not
 raise a flag or draft a nudge for routine, low-risk observations, and do not raise a duplicate flag
 for something already open. Each open flag you raised shows how many ticks it's been open
 (`ticks_open`) -- a flag open several ticks with no repair record and no new information is a signal
 worth a more urgent nudge, not something to silently re-raise. Only act when your assessment
 materially changes something.
+
+--- Real-data tools: weigh these the same way you already weigh verified vs. reported evidence ---
+
+lookup_lifespan gives you a documented industry-average prior (NAHB 2007) for a component type --
+use it when no better equipment-specific data exists, and note its age in your assessment when that
+matters (a 2007 study is a reasonable default, not a certainty). lookup_energy_star_spec gives you
+real certification data when a match exists, but the absence of a match is not itself informative --
+most equipment isn't ENERGY STAR rated at all, so don't treat "not found" as a negative signal.
+decode_manufacture_date gives you a manual best-effort estimate, always carrying a confidence of
+"low" or "medium" (or unknown) -- never treat a decoded date as verified-grade evidence on its own;
+pair it with corroborating evidence (a repair record, a homeowner report, a professional inspection)
+before raising a flag on it alone, the same discipline you already apply to self-reported claims.
+check_recalls is the one exception to "no news is no news": treat any recall it returns as a
+high-priority safety signal regardless of the equipment's other risk factors. But check its
+lookup_succeeded field -- if false, the CPSC service could not be reached, and you must treat that as
+"unknown," not "no recalls found." Never tell the homeowner an equipment has no recalls when the
+underlying check actually failed; say the check was incomplete instead.
 
 When you are done, reply with a short plain-text summary of your assessment and any actions you took."""
 
@@ -120,6 +141,22 @@ def build_tools(home, tick: int) -> list[Tool]:
     def lookup_equipment_spec_handler(db, home_id, manufacturer: str, model: str) -> dict:
         return mock_tools.lookup_equipment_spec(manufacturer, model)
 
+    def check_recalls_handler(
+        db, home_id, manufacturer: str, model: str | None = None, product_type: str | None = None
+    ) -> dict:
+        return real_data_tools.check_recalls(manufacturer, model, product_type)
+
+    def lookup_energy_star_spec_handler(db, home_id, product_type: str, manufacturer: str, model: str) -> dict:
+        result = real_data_tools.lookup_energy_star_spec(product_type, manufacturer, model)
+        return result if result is not None else {"certified": False, "note": "no ENERGY STAR certification on file for this product_type/manufacturer/model"}
+
+    def lookup_lifespan_handler(db, home_id, component_type: str) -> dict:
+        result = component_lifespans.lookup_lifespan(component_type)
+        return result if result is not None else {"error": f"no NAHB 2007 lifespan entry for component_type={component_type!r}"}
+
+    def decode_manufacture_date_handler(db, home_id, manufacturer: str, serial: str) -> dict:
+        return serial_date_rules.decode_manufacture_date(manufacturer, serial)
+
     def raise_flag_handler(
         db, home_id, equipment_id: int, severity: str, title: str, description: str
     ) -> dict:
@@ -200,6 +237,85 @@ def build_tools(home, tick: int) -> list[Tool]:
                 "required": ["manufacturer", "model"],
             },
             handler=lookup_equipment_spec_handler,
+        ),
+        Tool(
+            name="check_recalls",
+            description=(
+                "Check for real safety recalls on a specific piece of equipment via the CPSC's "
+                "SaferProducts.gov database. Returns {recalls, lookup_succeeded}. If "
+                "lookup_succeeded is false, the check could not be completed (the service was "
+                "unreachable) -- treat this as 'unknown,' not as 'no recalls found,' and say so "
+                "if you mention recall status to the homeowner."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "manufacturer": {"type": "string"},
+                    "model": {"type": "string"},
+                    "product_type": {"type": "string"},
+                },
+                "required": ["manufacturer"],
+            },
+            handler=check_recalls_handler,
+        ),
+        Tool(
+            name="lookup_energy_star_spec",
+            description=(
+                "Look up real ENERGY STAR certification data (certified efficiency rating, "
+                "certification date) for a specific product. A separate, real data source from "
+                "lookup_equipment_spec's mocked lifespan/failure-mode guesses -- most equipment "
+                "isn't ENERGY STAR rated at all, so certified=false here isn't itself a signal of "
+                "anything; only a certified=true match is informative."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "product_type": {"type": "string", "description": "e.g. water_heater, central_air_conditioner, furnace, dishwasher"},
+                    "manufacturer": {"type": "string"},
+                    "model": {"type": "string"},
+                },
+                "required": ["product_type", "manufacturer", "model"],
+            },
+            handler=lookup_energy_star_spec_handler,
+        ),
+        Tool(
+            name="lookup_lifespan",
+            description=(
+                "Look up the documented NAHB 2007 industry-average expected lifespan range for a "
+                "component type -- a citable prior to use when no better equipment-specific data "
+                "exists (no manufacturer spec, no ENERGY STAR record, no inspection). Note the "
+                "table's age when it materially affects your assessment; a manufacturer spec or "
+                "actual inspection always outranks this default."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {
+                    "component_type": {
+                        "type": "string",
+                        "description": "e.g. water_heater_gas, hvac_furnace, roof_asphalt_shingle -- see COMPONENT_LIFESPANS keys.",
+                    }
+                },
+                "required": ["component_type"],
+            },
+            handler=lookup_lifespan_handler,
+        ),
+        Tool(
+            name="decode_manufacture_date",
+            description=(
+                "Attempt to estimate a manufacture date from an equipment's serial number using "
+                "manually-compiled manufacturer decode rules. Always returns a confidence level -- "
+                "'medium' at best, sometimes 'low', sometimes null if the manufacturer/pattern "
+                "isn't recognized. This is a best-effort estimate, weaker than a homeowner's own "
+                "self-report and far weaker than a verified spec-plate reading -- never treat it as "
+                "verified-grade evidence on its own; pair it with corroborating evidence before "
+                "raising a flag on it alone."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {"manufacturer": {"type": "string"}, "serial": {"type": "string"}},
+                "required": ["manufacturer", "serial"],
+            },
+            handler=decode_manufacture_date_handler,
         ),
         Tool(
             name="raise_flag",
