@@ -26,6 +26,7 @@ import gzip
 import io
 import logging
 import re
+import time
 from datetime import datetime, timedelta
 
 import requests
@@ -34,6 +35,32 @@ from sodapy import Socrata
 logger = logging.getLogger(__name__)
 
 REQUEST_TIMEOUT_SECONDS = 5
+
+# A bare "python-requests/x.y" User-Agent gets blocked or challenged outright
+# by some .gov WAFs (a very common cause of a live API call failing from a
+# script when the same endpoint works fine in a browser) -- send something
+# that identifies this app instead.
+_REQUEST_HEADERS = {"User-Agent": "HomeLedger/1.0 (home-management platform; real-data integration)"}
+
+
+def _get_with_retry(url: str, *, params: dict | None = None, timeout: float, retries: int = 1) -> requests.Response:
+    """GETs a URL, retrying once (after a short backoff) on a connection/timeout
+    failure before giving up -- a single transient blip against a public
+    government API shouldn't be indistinguishable from the service genuinely
+    being down. Deliberately does NOT retry an actual HTTP error response
+    (raise_for_status()) -- that's a real answer from the server, not
+    flakiness. Raises on final failure; every call site already catches
+    requests.RequestException around this."""
+    for attempt in range(retries + 1):
+        try:
+            response = requests.get(url, params=params, headers=_REQUEST_HEADERS, timeout=timeout)
+            response.raise_for_status()
+            return response
+        except (requests.ConnectionError, requests.Timeout):
+            if attempt < retries:
+                time.sleep(0.5)
+                continue
+            raise
 
 
 def check_recalls(manufacturer: str, model: str | None = None, product_type: str | None = None) -> dict:
@@ -62,12 +89,11 @@ def check_recalls(manufacturer: str, model: str | None = None, product_type: str
     params = {"RecallTitle": search_term, "format": "json"}
 
     try:
-        response = requests.get(
+        response = _get_with_retry(
             "https://www.saferproducts.gov/RestWebServices/Recall",
             params=params,
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
-        response.raise_for_status()
         raw_recalls = response.json()
     except (requests.RequestException, ValueError) as exc:
         logger.warning("check_recalls: CPSC SaferProducts.gov request failed (%s): %s", type(exc).__name__, exc)
@@ -133,7 +159,7 @@ def get_hazard_risk(county_fips: str) -> dict:
     a failed lookup.
     """
     try:
-        response = requests.get(
+        response = _get_with_retry(
             "https://services.arcgis.com/XG15cJAlne2vxtgt/arcgis/rest/services/"
             "National_Risk_Index_Counties/FeatureServer/0/query",
             params={
@@ -143,7 +169,6 @@ def get_hazard_risk(county_fips: str) -> dict:
             },
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
-        response.raise_for_status()
         payload = response.json()
     except (requests.RequestException, ValueError) as exc:
         logger.warning("get_hazard_risk: FEMA National Risk Index request failed (%s): %s", type(exc).__name__, exc)
@@ -211,22 +236,20 @@ def get_recent_storm_events(county_fips: str, lookback_days: int = 365) -> dict:
     year = datetime.utcnow().year
 
     try:
-        listing = requests.get(
+        listing = _get_with_retry(
             "https://www.ncei.noaa.gov/pub/data/swdi/stormevents/csvfiles/",
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
-        listing.raise_for_status()
         match = re.search(rf"StormEvents_details-ftp_v1\.0_d{year}_c\d{{8}}\.csv\.gz", listing.text)
         if match is None:
             logger.warning("get_recent_storm_events: no %s storm-events file found in NOAA directory listing", year)
             return {"events": [], "lookup_succeeded": False}
         filename = match.group(0)
 
-        csv_response = requests.get(
+        csv_response = _get_with_retry(
             f"https://www.ncei.noaa.gov/pub/data/swdi/stormevents/csvfiles/{filename}",
             timeout=REQUEST_TIMEOUT_SECONDS * 3,  # a bulk file, larger than the other lookups here
         )
-        csv_response.raise_for_status()
         raw_csv = gzip.decompress(csv_response.content).decode("utf-8", errors="replace")
     except (requests.RequestException, OSError) as exc:
         logger.warning("get_recent_storm_events: NOAA NCEI request failed (%s): %s", type(exc).__name__, exc)

@@ -57,7 +57,9 @@ check_recalls is the one exception to "no news is no news": treat any recall it 
 high-priority safety signal regardless of the equipment's other risk factors. But check its
 lookup_succeeded field -- if false, the CPSC service could not be reached, and you must treat that as
 "unknown," not "no recalls found." Never tell the homeowner an equipment has no recalls when the
-underlying check actually failed; say the check was incomplete instead.
+underlying check actually failed; say the check was incomplete instead. But an incomplete check by
+itself, with no other risk factor already present, is not a reason to raise a flag either -- note it
+in your summary and let it retry next tick, the same principle as a pure data gap above.
 
 When you are done, reply with a short plain-text summary of your assessment and any actions you took."""
 
