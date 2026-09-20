@@ -31,15 +31,36 @@ from app.tools import mock_tools, vision_tools
 from app.utils import parse_flexible_date
 
 UPLOADS_DIR = "app/static/uploads"
-# Whatever a homeowner attaches as evidence when marking something addressed
-# gets stored here and served back via the existing /static mount --
-# MOCKED in the same sense as the rest of this app's external integrations:
-# the photo is stored and referenced, not analyzed. A real vision pass
-# (the agent actually looking at the photo via the Anthropic API's image
-# input on the next tick) is a real, buildable upgrade -- and a plausible
-# premium/monetizable tier in production -- but adds a real API call's
-# cost/latency to that tick, so it's deliberately out of scope here.
+# Any homeowner-submitted photo (Mark Addressed evidence, or a spec-plate photo
+# attached while adding equipment) gets stored here and served back via the
+# existing /static mount, and analyzed by a real Claude vision call
+# (vision_tools.analyze_evidence_photo) -- see that module for the confidence-
+# tier note on why this never upgrades Equipment.confidence to "verified".
 ALLOWED_PHOTO_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+
+
+class _PhotoUploadError(Exception):
+    """Raised by _save_photo_upload on a validation failure; callers redirect
+    to its message (already a full '/?error=...' path) instead of proceeding."""
+
+    def __init__(self, redirect_url: str):
+        self.redirect_url = redirect_url
+
+
+async def _save_photo_upload(photo: UploadFile, filename_prefix: str) -> tuple[str, str, bytes]:
+    """Validates and saves an uploaded photo, returning (photo_url, file_extension,
+    raw_bytes). Shared by every route that accepts a homeowner photo, so the
+    extension/size rules and safe-filename convention stay in exactly one place."""
+    ext = os.path.splitext(photo.filename)[1].lower()
+    if ext not in ALLOWED_PHOTO_EXTENSIONS:
+        raise _PhotoUploadError("/?error=Unsupported+photo+type")
+    contents = await photo.read()
+    if len(contents) > 8 * 1024 * 1024:
+        raise _PhotoUploadError("/?error=Photo+too+large+(8MB+max)")
+    safe_name = f"{filename_prefix}_{secrets.token_hex(6)}{ext}"
+    with open(os.path.join(UPLOADS_DIR, safe_name), "wb") as fh:
+        fh.write(contents)
+    return f"/static/uploads/{safe_name}", ext, contents
 
 app = FastAPI(title="HomeLedger")
 app.add_middleware(SessionMiddleware, secret_key=settings.SECRET_KEY)
@@ -334,7 +355,7 @@ def reset_demo(request: Request):
 
 
 @app.post("/equipment")
-def add_equipment(
+async def add_equipment(
     request: Request,
     name: str = Form(...),
     category: str = Form(...),
@@ -344,7 +365,15 @@ def add_equipment(
     expected_lifespan_years: str = Form(""),
     confidence: str = Form("reported"),
     notes: str = Form(""),
+    photo: UploadFile | None = File(None),
 ):
+    """Creates a new equipment record. An optional photo (e.g. a spec plate)
+    is analyzed the same way Mark Addressed's is (see vision_tools.py): a
+    manufacturer/model it reads fills those fields only when the homeowner
+    left them blank on this same form -- what's typed always wins -- and its
+    description/serial land in notes. This is the primary way to close a
+    data gap at the moment it's created, rather than only when a flag
+    happens to exist to attach evidence to."""
     home_id = request.session.get("home_id")
     if not home_id:
         return RedirectResponse("/onboarding", status_code=303)
@@ -356,16 +385,49 @@ def add_equipment(
             request.session.pop("home_id", None)
             return RedirectResponse("/onboarding", status_code=303)
 
+        photo_url = None
+        photo_bytes = None
+        photo_extension = None
+        if photo is not None and photo.filename:
+            try:
+                photo_url, photo_extension, photo_bytes = await _save_photo_upload(photo, "newequipment")
+            except _PhotoUploadError as exc:
+                return RedirectResponse(exc.redirect_url, status_code=303)
+
+        final_manufacturer = manufacturer.strip() or None
+        final_model = model.strip() or None
+        final_notes = notes.strip() or None
+
+        if photo_bytes is not None:
+            photo_analysis = vision_tools.analyze_evidence_photo(
+                photo_bytes, photo_extension, name, category, "while adding it to their HomeLedger equipment inventory"
+            )
+            if photo_analysis["analysis_succeeded"]:
+                if not final_manufacturer and photo_analysis["manufacturer"]:
+                    final_manufacturer = photo_analysis["manufacturer"]
+                if not final_model and photo_analysis["model"]:
+                    final_model = photo_analysis["model"]
+                extra_notes = []
+                if photo_analysis["description"]:
+                    extra_notes.append(f"Photo analysis: {photo_analysis['description']} ({photo_url})")
+                if photo_analysis["serial_number"]:
+                    extra_notes.append(f"Serial number: {photo_analysis['serial_number']}")
+                if extra_notes:
+                    final_notes = f"{final_notes} " if final_notes else ""
+                    final_notes += " ".join(extra_notes)
+            else:
+                final_notes = (f"{final_notes} " if final_notes else "") + f"Photo attached: {photo_url}"
+
         equipment = Equipment(
             home_id=home.id,
             name=name,
             category=category,
-            manufacturer=manufacturer or None,
-            model=model or None,
+            manufacturer=final_manufacturer,
+            model=final_model,
             install_date=parse_flexible_date(install_date),
             expected_lifespan_years=int(expected_lifespan_years) if expected_lifespan_years else None,
             confidence=ConfidenceLevel(confidence),
-            notes=notes or None,
+            notes=final_notes,
         )
         db.add(equipment)
         db.commit()
@@ -552,18 +614,10 @@ async def address_flag(
         photo_extension = None
         photo_bytes = None
         if photo is not None and photo.filename:
-            ext = os.path.splitext(photo.filename)[1].lower()
-            if ext not in ALLOWED_PHOTO_EXTENSIONS:
-                return RedirectResponse("/?error=Unsupported+photo+type", status_code=303)
-            contents = await photo.read()
-            if len(contents) > 8 * 1024 * 1024:
-                return RedirectResponse("/?error=Photo+too+large+(8MB+max)", status_code=303)
-            safe_name = f"flag{flag.id}_{secrets.token_hex(6)}{ext}"
-            with open(os.path.join(UPLOADS_DIR, safe_name), "wb") as fh:
-                fh.write(contents)
-            photo_url = f"/static/uploads/{safe_name}"
-            photo_extension = ext
-            photo_bytes = contents
+            try:
+                photo_url, photo_extension, photo_bytes = await _save_photo_upload(photo, f"flag{flag.id}")
+            except _PhotoUploadError as exc:
+                return RedirectResponse(exc.redirect_url, status_code=303)
 
         details = details.strip()
 
@@ -574,7 +628,11 @@ async def address_flag(
             # agent's tool loop since it's a one-shot "read this photo" task. See
             # vision_tools.py for why this never upgrades Equipment.confidence.
             photo_analysis = vision_tools.analyze_evidence_photo(
-                photo_bytes, photo_extension, equipment.name, equipment.category, flag.title
+                photo_bytes,
+                photo_extension,
+                equipment.name,
+                equipment.category,
+                f"as evidence toward resolving a HomeLedger flag titled '{flag.title}'",
             )
 
         if equipment is not None:

@@ -10,6 +10,7 @@ Run: python scripts/verify_wiring.py
 """
 
 import base64
+import glob
 import json
 import os
 import sys
@@ -918,6 +919,53 @@ def main():
         "a failed photo analysis falls back to the old bare 'Photo attached' note instead of erroring",
         failed_vision_response.status_code == 303 and "Photo attached:" in (gap_equipment.notes or ""),
     )
+
+    # --- Add Equipment with a photo: same vision analysis, but here a typed
+    # manufacturer/model always wins over whatever the photo shows, since the
+    # homeowner is actively filling out the form, not just attaching evidence ---
+    with patch.object(vision_tools, "analyze_evidence_photo", return_value=successful_analysis):
+        new_equipment_response = http_client.post(
+            "/equipment",
+            data={"name": "Vision Test Dryer", "category": "dryer", "confidence": "reported"},
+            files={"photo": ("spec_plate.jpg", b"not-a-real-image-just-test-bytes", "image/jpeg")},
+            follow_redirects=False,
+        )
+    new_equipment = (
+        db.query(Equipment).filter_by(home_id=home.id, name="Vision Test Dryer").order_by(Equipment.id.desc()).first()
+    )
+    check(
+        "Add Equipment with a photo and blank manufacturer/model fills them in from the photo analysis",
+        new_equipment_response.status_code == 303
+        and new_equipment is not None
+        and new_equipment.manufacturer == "Rheem"
+        and new_equipment.model == "XE50T06"
+        and "RM240612001" in (new_equipment.notes or ""),
+    )
+
+    with patch.object(vision_tools, "analyze_evidence_photo", return_value=successful_analysis):
+        typed_over_photo_response = http_client.post(
+            "/equipment",
+            data={
+                "name": "Vision Test Microwave",
+                "category": "microwave",
+                "manufacturer": "Homeowner-Typed Brand",
+                "confidence": "reported",
+            },
+            files={"photo": ("spec_plate.jpg", b"not-a-real-image-just-test-bytes", "image/jpeg")},
+            follow_redirects=False,
+        )
+    typed_equipment = (
+        db.query(Equipment).filter_by(home_id=home.id, name="Vision Test Microwave").order_by(Equipment.id.desc()).first()
+    )
+    check(
+        "Add Equipment: a manufacturer typed into the form always wins over what the photo analysis found",
+        typed_over_photo_response.status_code == 303
+        and typed_equipment is not None
+        and typed_equipment.manufacturer == "Homeowner-Typed Brand",
+    )
+
+    for path in glob.glob("app/static/uploads/newequipment_*"):
+        os.remove(path)
 
     # --- homeowner-facing activity feed: _humanize_entry() translates a raw
     # AgentLogEntry into a plain-English line for the Homeowner View, or

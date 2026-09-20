@@ -64,10 +64,14 @@ _ANALYSIS_TOOL = {
 
 
 def analyze_evidence_photo(
-    image_bytes: bytes, file_extension: str, equipment_name: str, equipment_category: str, flag_title: str
+    image_bytes: bytes, file_extension: str, equipment_name: str, equipment_category: str, context: str
 ) -> dict:
-    """Analyzes a homeowner-submitted photo in the context of the flag it's meant to
-    address. Returns {"description", "manufacturer", "model", "serial_number",
+    """Analyzes a homeowner-submitted photo of a piece of equipment. `context` is a
+    short free-text phrase describing why the photo was submitted (e.g. "as evidence
+    toward resolving a HomeLedger flag titled 'X'" or "while adding it to their
+    HomeLedger equipment inventory") -- callers each have a different reason to be
+    calling this, but the vision prompt and extraction schema are identical either way.
+    Returns {"description", "manufacturer", "model", "serial_number",
     "analysis_succeeded"} -- the three extracted fields are None when not present in
     the photo (a real, common outcome, not a failure) or when analysis_succeeded is
     False (the API call itself failed -- missing key, no credits, rate limit, etc.).
@@ -87,10 +91,9 @@ def analyze_evidence_photo(
                 {
                     "type": "text",
                     "text": (
-                        f"This photo was submitted by a homeowner as evidence toward resolving a HomeLedger "
-                        f"flag titled '{flag_title}' on their {equipment_category} ('{equipment_name}'). "
-                        "Describe what it shows, and extract manufacturer/model/serial number only if "
-                        "clearly visible on a label or spec plate."
+                        f"This photo was submitted by a homeowner {context} on their {equipment_category} "
+                        f"('{equipment_name}'). Describe what it shows, and extract manufacturer/model/serial "
+                        "number only if clearly visible on a label or spec plate."
                     ),
                 },
             ],

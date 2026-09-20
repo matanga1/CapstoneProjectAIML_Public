@@ -252,7 +252,7 @@
 
         <div class="card">
           <div class="card-header"><h3>Add Equipment</h3></div>
-          <form action="/equipment" method="post" class="form-grid">
+          <form action="/equipment" method="post" enctype="multipart/form-data" class="form-grid">
             <label>Name<input type="text" name="name" placeholder="Basement Water Heater" required></label>
             <label>Category<input type="text" name="category" placeholder="water_heater, hvac, roof, ..." required></label>
             <label>Manufacturer<input type="text" name="manufacturer"></label>
@@ -266,6 +266,9 @@
               </select>
             </label>
             <label class="form-grid-full">Notes<textarea name="notes" rows="2"></textarea></label>
+            <label class="form-grid-full">Photo of a spec plate/label (optional -- fills in Manufacturer/Model if left blank)
+              <input type="file" name="photo" accept="image/*" class="photo-input" title="Attach a photo (optional)">
+            </label>
             <div class="form-actions"><button type="submit" class="btn btn-primary">Add Equipment</button></div>
           </form>
         </div>

@@ -146,10 +146,11 @@ designed, not the demo breaking.
 it calls Claude's own vision capability directly (a real, billed Anthropic
 API call), not a third-party government API, and it isn't part of an
 agent's own tool loop -- it's a one-shot analysis triggered the moment a
-homeowner submits a photo via Mark Addressed (see that section above), not
-something an agent decides to invoke. Same `analysis_succeeded: bool`
-discipline as the tools above: a failed vision call falls back to the old
-non-analyzed behavior rather than blocking the homeowner's action.
+homeowner submits a photo, whether via Mark Addressed or Add Equipment (see
+those sections above), not something an agent decides to invoke. Same
+`analysis_succeeded: bool` discipline as the tools above: a failed vision
+call falls back to the old non-analyzed behavior rather than blocking the
+homeowner's action.
 
 ## Demo scenario
 
@@ -246,6 +247,18 @@ both structurally scoped to the session's own home the same way
   at which point it reappears automatically on the next page load -- no
   extra bookkeeping, since the dashboard route recomputes this filter
   fresh every render.
+
+**Add Equipment also accepts an optional photo** (`POST /equipment` in
+`app/main.py`), analyzed the same way and by the same `vision_tools.py`
+function as Mark Addressed's. This exists because Mark Addressed's photo
+option alone isn't reachable for the exact case vision was built for: since
+agents no longer raise a flag purely because equipment data is missing (see
+the Equipment agent's system prompt), there's often no Needs Attention item
+to attach evidence to for a piece of equipment a homeowner simply doesn't
+know the brand of. On Add Equipment, whatever the homeowner actually typed
+into Manufacturer/Model always wins -- the photo only fills in a field left
+blank on that same submission, with the same graceful fallback to a bare
+"photo attached" note if the vision call itself fails.
 
 ### Tax appeal banner and testing the insurance flow
 
