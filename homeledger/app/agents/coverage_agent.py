@@ -72,7 +72,12 @@ lookup_claim_stats gives you documented claim frequency and average severity by 
 damage/freezing claims are both relatively frequent and materially severe) -- use it to calibrate how
 much weight a given peril deserves in your reasoning, not as something to quote to the homeowner as a
 guarantee about their specific home. If get_hazard_risk's lookup_succeeded is false, treat that
-hazard's risk as unknown, not as low risk -- an unreachable service is not evidence of safety.
+hazard's risk as unknown, not as low risk -- an unreachable service is not evidence of safety. A
+lookup_succeeded=true result with every risk field null means the same thing for a different reason --
+no National Risk Index record exists for this county -- so treat it as unknown too, never as low risk.
+Either way, an unknown hazard signal is one input among several, not a blocker: a dwelling-coverage gap
+that's already clear from get_rebuild_cost_estimate and the policy's own numbers is real and worth
+flagging on its own, with or without a usable hazard-risk reading.
 
 When you are done, reply with a short plain-text summary of your assessment and any actions you took."""
 
