@@ -22,6 +22,9 @@ on:
         required: false
         default: ""
 
+permissions:
+  contents: write
+
 jobs:
   evals:
     runs-on: ubuntu-latest
@@ -50,3 +53,24 @@ jobs:
             exit 1
           fi
           python scripts/eval_agents.py
+
+      # Runs whether the eval step above passed or failed -- a failing run's
+      # results are exactly the signal drift-tracking exists to catch, so
+      # they need to persist too, not just a clean run's. Committed straight
+      # to this branch (this workflow is manual-only, so there's no PR/CI
+      # cascade risk) with [skip ci] so this data-only commit doesn't trigger
+      # HomeLedger CI or the Hugging Face sync workflow for no reason.
+      - name: Commit eval results history
+        if: always()
+        run: |
+          # --porcelain (not `git diff --quiet`) so this also catches the
+          # file's very first run, when it's untracked rather than modified.
+          if [ -z "$(git status --porcelain -- data/eval_results_history.jsonl)" ]; then
+            echo "No change to eval_results_history.jsonl -- nothing to commit."
+            exit 0
+          fi
+          git config user.name "GitHub Actions"
+          git config user.email "actions@github.com"
+          git add data/eval_results_history.jsonl
+          git commit -m "$(printf 'Update eval results history\n\n[skip ci]')"
+          git push origin HEAD:${{ github.ref_name }}
