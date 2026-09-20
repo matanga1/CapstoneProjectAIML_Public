@@ -84,13 +84,19 @@ def run_agent_loop(
             if block.type != "tool_use":
                 continue
             tool = tools_by_name.get(block.name)
+            _log(db, home_id, agent_name, tick, "tool_call", {"tool": block.name, "input": block.input})
             if tool is None:
+                # A hallucinated/unregistered tool name -- surfaced the same
+                # way a real tool call is (logged + recorded in actions)
+                # rather than silently dropped, so this failure mode is
+                # visible in both the activity feed and any eval detail
+                # instead of leaving a model's final turn looking like it
+                # did nothing at all.
                 result = {"error": f"unknown tool {block.name}"}
             else:
-                _log(db, home_id, agent_name, tick, "tool_call", {"tool": block.name, "input": block.input})
                 result = execute_tool(tool, db, home_id, block.input)
-                _log(db, home_id, agent_name, tick, "tool_result", {"tool": block.name, "result": result})
-                actions_taken.append({"tool": block.name, "input": block.input, "result": result})
+            _log(db, home_id, agent_name, tick, "tool_result", {"tool": block.name, "result": result})
+            actions_taken.append({"tool": block.name, "input": block.input, "result": result})
             tool_results.append(
                 {
                     "type": "tool_result",
