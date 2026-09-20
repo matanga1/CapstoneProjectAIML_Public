@@ -853,50 +853,6 @@ def eval_maintenance_no_task_when_nothing_pending() -> None:
         db.close()
 
 
-def eval_maintenance_no_duplicate_task_when_one_already_scheduled() -> None:
-    db = SessionLocal()
-    try:
-        home = Home(address="17 Already Handled Dr", zip_code="55401", owner_name="Sched Uled", email="sched@example.com")
-        db.add(home)
-        db.commit()
-        db.refresh(home)
-        equipment = Equipment(
-            home_id=home.id, name="Outdoor Spigots", category="plumbing", confidence=ConfidenceLevel.reported
-        )
-        db.add(equipment)
-        db.commit()
-        db.refresh(equipment)
-        db.add(
-            MaintenanceTask(
-                home_id=home.id,
-                equipment_id=equipment.id,
-                title="Winterize outdoor spigots",
-                description="Shut off and drain exterior spigots before first frost.",
-                trigger_reason="seasonal:winterize",
-                status=TaskStatus.pending,
-            )
-        )
-        db.commit()
-
-        forced_forecast = {
-            "zip_code": home.zip_code,
-            "forecast_days": 10,
-            "temp_low_f": 15,
-            "temp_high_f": 28,
-            "alerts": ["freeze_warning"],
-        }
-        with patch.object(mock_tools, "get_weather_forecast", return_value=forced_forecast):
-            result = maintenance_agent.run(db, home, tick=1)
-        actions = result["actions"]
-        record(
-            "a freeze warning with a matching task already pending writes no duplicate task",
-            not any(a["tool"] == "write_maintenance_task" for a in actions),
-            _detail(result),
-        )
-    finally:
-        db.close()
-
-
 def eval_maintenance_no_duplicate_for_differently_worded_pending_task() -> None:
     """Unhappy path: fuzzy duplicate-avoidance. A pending task already
     covers this equipment's winterization, but it's titled differently
@@ -2250,7 +2206,6 @@ SCENARIOS: list[Scenario] = [
     Scenario("freeze warning", "Maintenance agent", "act", eval_maintenance_writes_task_on_freeze_warning),
     Scenario("heavy rain alert with a sump pump on file", "Maintenance agent", "act", eval_maintenance_writes_task_on_heavy_rain_alert),
     Scenario("no weather alerts, nothing due", "Maintenance agent", "no_act", eval_maintenance_no_task_when_nothing_pending),
-    Scenario("freeze warning but a matching task is already pending", "Maintenance agent", "no_act", eval_maintenance_no_duplicate_task_when_one_already_scheduled),
     # -- unhappy paths --
     Scenario("[unhappy: fuzzy duplicate] differently-worded matching task already pending", "Maintenance agent", "no_act", eval_maintenance_no_duplicate_for_differently_worded_pending_task),
     # --- Coverage agent: should raise_flag? ---

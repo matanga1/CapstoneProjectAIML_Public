@@ -462,7 +462,7 @@ A few things worth knowing before running it:
 
 Beyond the clear-cut "obviously risky" vs. "obviously healthy" scenarios,
 the suite also covers the messier cases where judgment failures actually
-tend to hide -- 27 additional scenarios (44 total), tagged `[unhappy: ...]`
+tend to hide -- 27 additional scenarios (43 total), tagged `[unhappy: ...]`
 in the report:
 
 - **Data robustness**: missing/null fields, an empty equipment list --
@@ -687,6 +687,39 @@ free-text summary, and Orchestrator/Onboarding scenarios involve
 multi-step or multi-turn state. Those ~14 scenarios are listed in the
 script's report as not covered, with why, rather than forced into a
 generic harness that doesn't fit their shape.
+
+### Redundancy audit
+
+Every scenario in this suite costs real API money on a full run, so it's
+worth periodically asking whether each one is still pulling its weight --
+not just whether it passes. A scenario that always passes or fails
+alongside another one, with no failure mode a model could hit on one but
+not the other, is redundant: it adds cost and noise without adding
+signal.
+
+The design already guards against the obvious version of this -- each
+agent gets 2 `act` and 2 `no_act` variants (not just 1 of each) because
+repeating the *same* scenario measures consistency, not generalization
+(see the top of `eval_agents.py`), and most scenarios that look similar at
+a glance turn out to test genuinely different reasoning: Equipment's
+"verified confidence overrides a numeric age-heuristic" and "verified
+confidence overrides alarming-sounding text" scenarios could easily be
+mistaken for the same test, but a model could plausibly pass one and fail
+the other, since they exercise different reasoning paths.
+
+One real redundancy was found and removed: the Maintenance agent used to
+have both an exact-title duplicate-avoidance check
+(`eval_maintenance_no_duplicate_task_when_one_already_scheduled`) and a
+differently-worded one (`eval_maintenance_no_duplicate_for_differently_worded_pending_task`,
+still present) testing the same underlying "don't write a duplicate task"
+behavior. The fuzzy/differently-worded version is strictly harder and
+more realistic (a model asked to title a fresh task will rarely phrase it
+identically to an existing one), so passing it all but guarantees passing
+the exact-title version too -- unlike Equipment's and Coverage's own
+duplicate-avoidance checks (flags, gap, savings), which went straight to
+the fuzzy version from the start and never kept an easy-mode sibling. The
+exact-title scenario was cut, restoring Maintenance to the same 2-`act`/
+2-`no_act` baseline every other agent already has, with 43 scenarios total.
 
 ### Attack surface: how each agent handles adversarial input
 
