@@ -16,16 +16,13 @@ def get_client() -> Anthropic:
     return _client
 
 
-def create_message(system: str, messages: list, tools: list, max_tokens: int = 1500):
+def create_message(system: str, messages: list, tools: list, max_tokens: int = 1500, tool_choice: dict | None = None):
     client = get_client()
+    kwargs = {"model": settings.CLAUDE_MODEL, "max_tokens": max_tokens, "system": system, "messages": messages, "tools": tools}
+    if tool_choice is not None:
+        kwargs["tool_choice"] = tool_choice
     try:
-        return client.messages.create(
-            model=settings.CLAUDE_MODEL,
-            max_tokens=max_tokens,
-            system=system,
-            messages=messages,
-            tools=tools,
-        )
+        return client.messages.create(**kwargs)
     except APIError as exc:
         # Callers only catch RuntimeError so a missing/invalid key, no
         # credits, a rate limit, etc. all surface as the app's existing

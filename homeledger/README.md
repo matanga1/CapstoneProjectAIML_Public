@@ -142,6 +142,15 @@ degradation above exists for. If a tick's tool call quietly returns
 `lookup_succeeded: false` mid-demo, that's the failure path working as
 designed, not the demo breaking.
 
+`app/tools/vision_tools.py` is a related but distinct kind of `LIVE:` tool:
+it calls Claude's own vision capability directly (a real, billed Anthropic
+API call), not a third-party government API, and it isn't part of an
+agent's own tool loop -- it's a one-shot analysis triggered the moment a
+homeowner submits a photo via Mark Addressed (see that section above), not
+something an agent decides to invoke. Same `analysis_succeeded: bool`
+discipline as the tools above: a failed vision call falls back to the old
+non-analyzed behavior rather than blocking the homeowner's action.
+
 ## Demo scenario
 
 A fresh visitor is walked through onboarding by the Onboarding agent (their
@@ -213,13 +222,23 @@ both structurally scoped to the session's own home the same way
   use, so the Equipment/Coverage agents actually see this evidence on the
   *next* tick instead of it disappearing into an audit log nobody reads.
   A photo is stored under `app/static/uploads/` and linked from both the
-  logged `flag_addressed` entry and the equipment note -- **stored and
-  referenced, not analyzed** (`MOCKED`, same convention as the rest of
-  this app's external integrations). A real vision pass -- the agent
-  actually looking at the photo via the Anthropic API's image input on
-  the next tick -- is a real, buildable upgrade, and a plausible
-  monetizable premium tier in production, but adds a real API call's
-  cost/latency to that tick, so it's deliberately out of scope here.
+  logged `flag_addressed` entry and the equipment note, **and is analyzed
+  by a real (`LIVE`) Claude vision call** (`app/tools/vision_tools.py`,
+  `analyze_evidence_photo`) at the moment it's submitted -- not deferred
+  to the next agent tick. Its plain-language description replaces the old
+  bare "photo attached" note, so the Equipment/Coverage agents see actual
+  content on the next tick instead of just a URL. If a manufacturer/model
+  is clearly legible on a spec plate in the photo, it fills in
+  `Equipment.manufacturer`/`.model` **only when those fields are
+  currently empty** -- it never overwrites existing data. A legible
+  serial number gets appended to `notes` in the same convention
+  `decode_manufacture_date`'s eval fixtures already use. This never
+  upgrades `Equipment.confidence` to `verified`: a photo being
+  machine-read doesn't make it professionally verified, it's still
+  homeowner-submitted evidence, just richer than a free-text self-report
+  (see the confidence-tier note in `vision_tools.py`). If the vision call
+  itself fails (no key, no credits, rate limit), it falls back to the old
+  bare "photo attached" behavior rather than blocking Mark Addressed.
 - **Snooze** -- suppresses the item from Needs Attention for a
   homeowner-chosen number of ticks (`LedgerFlag.snoozed_until_tick`),
   without resolving it. The flag stays open/escalated underneath; it
@@ -777,6 +796,7 @@ homeledger/
       mock_tools.py       # Mocked external integrations
       real_data_tools.py  # LIVE (non-mocked) external integrations: CPSC,
                           # FEMA, NOAA, ENERGY STAR
+      vision_tools.py     # LIVE Claude vision call for Mark Addressed photos
     data/
       component_lifespans.py  # NAHB 2007 lifespan reference table
       claims_stats.py         # III/ISO claim frequency/severity table

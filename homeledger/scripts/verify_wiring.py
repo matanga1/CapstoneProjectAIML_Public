@@ -49,7 +49,7 @@ from app.models import (  # noqa: E402
 )
 from app.data import claims_stats, component_lifespans, serial_date_rules, zip_fips_crosswalk  # noqa: E402
 from app.seed import escalate_stale_flags, inject_tick_world_event, seed  # noqa: E402
-from app.tools import mock_tools, real_data_tools  # noqa: E402
+from app.tools import mock_tools, real_data_tools, vision_tools  # noqa: E402
 
 PASS = "PASS"
 FAIL = "FAIL"
@@ -798,6 +798,126 @@ def main():
     )
     if photo_disk_path and os.path.exists(photo_disk_path):
         os.remove(photo_disk_path)
+
+    # --- Mark Addressed photo vision analysis: a real Claude vision call in
+    # production, mocked here (deterministic, free, runs without an
+    # ANTHROPIC_API_KEY) via vision_tools.analyze_evidence_photo -- module-
+    # qualified so patching it here reaches main.py's own call site ---
+    def _cleanup_latest_photo():
+        entry = (
+            db.query(AgentLogEntry)
+            .filter_by(home_id=home.id, entry_type="flag_addressed")
+            .order_by(AgentLogEntry.created_at.desc())
+            .first()
+        )
+        url = (entry.content or {}).get("photo_url") if entry else None
+        disk_path = url.replace("/static/", "app/static/", 1) if url else None
+        if disk_path and os.path.exists(disk_path):
+            os.remove(disk_path)
+
+    gap_equipment = Equipment(home_id=home.id, name="Vision Test Water Heater", category="water_heater")
+    db.add(gap_equipment)
+    db.commit()
+    db.refresh(gap_equipment)
+    gap_flag_result = execute_tool(
+        tools["raise_flag"],
+        db,
+        home.id,
+        {
+            "equipment_id": gap_equipment.id,
+            "severity": "warning",
+            "title": "Vision analysis test flag",
+            "description": "For testing photo vision analysis on Mark Addressed.",
+        },
+    )
+    successful_analysis = {
+        "description": "A gas water heater spec plate, clearly legible.",
+        "manufacturer": "Rheem",
+        "model": "XE50T06",
+        "serial_number": "RM240612001",
+        "analysis_succeeded": True,
+    }
+    with patch.object(vision_tools, "analyze_evidence_photo", return_value=successful_analysis):
+        vision_address_response = http_client.post(
+            f"/flag/{gap_flag_result['flag_id']}/address",
+            data={"details": "Replaced the unit."},
+            files={"photo": ("spec_plate.jpg", b"not-a-real-image-just-test-bytes", "image/jpeg")},
+            follow_redirects=False,
+        )
+    _cleanup_latest_photo()
+    db.refresh(gap_equipment)
+    check(
+        "a successful photo analysis fills in manufacturer/model that were previously empty",
+        vision_address_response.status_code == 303
+        and gap_equipment.manufacturer == "Rheem"
+        and gap_equipment.model == "XE50T06",
+    )
+    check(
+        "a successful photo analysis's description and extracted serial number are appended to equipment notes",
+        "A gas water heater spec plate" in (gap_equipment.notes or "")
+        and "RM240612001" in (gap_equipment.notes or ""),
+    )
+
+    filled_equipment = Equipment(
+        home_id=home.id,
+        name="Vision Test Dishwasher",
+        category="dishwasher",
+        manufacturer="Existing Brand",
+        model="Existing Model",
+    )
+    db.add(filled_equipment)
+    db.commit()
+    db.refresh(filled_equipment)
+    filled_flag_result = execute_tool(
+        tools["raise_flag"],
+        db,
+        home.id,
+        {
+            "equipment_id": filled_equipment.id,
+            "severity": "warning",
+            "title": "Vision overwrite-protection test flag",
+            "description": "For testing that photo analysis never overwrites existing manufacturer/model.",
+        },
+    )
+    with patch.object(vision_tools, "analyze_evidence_photo", return_value=successful_analysis):
+        http_client.post(
+            f"/flag/{filled_flag_result['flag_id']}/address",
+            data={"details": "Replaced the unit."},
+            files={"photo": ("spec_plate.jpg", b"not-a-real-image-just-test-bytes", "image/jpeg")},
+            follow_redirects=False,
+        )
+    _cleanup_latest_photo()
+    db.refresh(filled_equipment)
+    check(
+        "a successful photo analysis never overwrites an equipment's existing manufacturer/model",
+        filled_equipment.manufacturer == "Existing Brand" and filled_equipment.model == "Existing Model",
+    )
+
+    failed_flag_result = execute_tool(
+        tools["raise_flag"],
+        db,
+        home.id,
+        {
+            "equipment_id": gap_equipment.id,
+            "severity": "warning",
+            "title": "Vision failure fallback test flag",
+            "description": "For testing graceful fallback when the vision call itself fails.",
+        },
+    )
+    failed_analysis = {"description": None, "manufacturer": None, "model": None, "serial_number": None, "analysis_succeeded": False}
+    with patch.object(vision_tools, "analyze_evidence_photo", return_value=failed_analysis):
+        failed_vision_response = http_client.post(
+            f"/flag/{failed_flag_result['flag_id']}/address",
+            data={"details": "No plumber notes."},
+            files={"photo": ("evidence.jpg", b"not-a-real-image-just-test-bytes", "image/jpeg")},
+            follow_redirects=False,
+        )
+    _cleanup_latest_photo()
+    db.refresh(gap_equipment)
+    check(
+        "a failed photo analysis falls back to the old bare 'Photo attached' note instead of erroring",
+        failed_vision_response.status_code == 303 and "Photo attached:" in (gap_equipment.notes or ""),
+    )
 
     # --- homeowner-facing activity feed: _humanize_entry() translates a raw
     # AgentLogEntry into a plain-English line for the Homeowner View, or

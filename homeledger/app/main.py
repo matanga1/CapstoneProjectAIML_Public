@@ -27,7 +27,7 @@ from app.models import (
     RepairRecord,
 )
 from app.seed import escalate_stale_flags, inject_tick_world_event
-from app.tools import mock_tools
+from app.tools import mock_tools, vision_tools
 from app.utils import parse_flexible_date
 
 UPLOADS_DIR = "app/static/uploads"
@@ -97,7 +97,12 @@ def _humanize_entry(entry: AgentLogEntry) -> str | None:
     if t == "flag_addressed":
         title = c.get("title") or "an item"
         detail_txt = f" — \"{c.get('details')}\"" if c.get("details") else ""
-        photo_txt = " (photo attached)" if c.get("photo_url") else ""
+        if c.get("photo_analysis"):
+            photo_txt = f" (photo: {c['photo_analysis']})"
+        elif c.get("photo_url"):
+            photo_txt = " (photo attached)"
+        else:
+            photo_txt = ""
         return f"You marked '{title}' as addressed{detail_txt}{photo_txt}."
     if t == "flag_snoozed":
         title = c.get("title") or "an item"
@@ -524,7 +529,14 @@ async def address_flag(
     equipment-linked, they're appended to that equipment's notes in the
     same "[Tick N] ..." convention the scripted world events already use,
     so the Equipment/Coverage agents actually see this evidence on the
-    next tick instead of it disappearing into an audit log nobody reads."""
+    next tick instead of it disappearing into an audit log nobody reads.
+    A photo attached to an equipment-linked flag is also read by a real
+    Claude vision call (vision_tools.analyze_evidence_photo) -- its
+    description replaces the old bare "photo attached" note, and a
+    spec-plate manufacturer/model/serial it can actually read gets folded
+    into the equipment record (only filling gaps, never overwriting
+    existing data). This never elevates Equipment.confidence to
+    "verified" -- see vision_tools.py for why."""
     home_id = request.session.get("home_id")
     if not home_id:
         return RedirectResponse("/onboarding", status_code=303)
@@ -537,6 +549,8 @@ async def address_flag(
         home = db.get(Home, home_id)
 
         photo_url = None
+        photo_extension = None
+        photo_bytes = None
         if photo is not None and photo.filename:
             ext = os.path.splitext(photo.filename)[1].lower()
             if ext not in ALLOWED_PHOTO_EXTENSIONS:
@@ -548,17 +562,38 @@ async def address_flag(
             with open(os.path.join(UPLOADS_DIR, safe_name), "wb") as fh:
                 fh.write(contents)
             photo_url = f"/static/uploads/{safe_name}"
+            photo_extension = ext
+            photo_bytes = contents
 
         details = details.strip()
 
-        if flag.equipment_id:
-            equipment = db.get(Equipment, flag.equipment_id)
-            if equipment is not None:
-                note = f"\n[Tick {home.current_tick}] Homeowner marked '{flag.title}' addressed: {details or '(no details provided)'}"
-                if photo_url:
-                    note += f" Photo attached: {photo_url}"
-                equipment.notes = (equipment.notes or "") + note
-                db.add(equipment)
+        photo_analysis = None
+        equipment = db.get(Equipment, flag.equipment_id) if flag.equipment_id else None
+        if photo_bytes is not None and equipment is not None:
+            # A real (billed) Claude vision call, made here rather than through an
+            # agent's tool loop since it's a one-shot "read this photo" task. See
+            # vision_tools.py for why this never upgrades Equipment.confidence.
+            photo_analysis = vision_tools.analyze_evidence_photo(
+                photo_bytes, photo_extension, equipment.name, equipment.category, flag.title
+            )
+
+        if equipment is not None:
+            note = f"\n[Tick {home.current_tick}] Homeowner marked '{flag.title}' addressed: {details or '(no details provided)'}"
+            if photo_analysis and photo_analysis["analysis_succeeded"]:
+                note += f" Photo analysis: {photo_analysis['description']} ({photo_url})"
+                if photo_analysis["manufacturer"] and not equipment.manufacturer:
+                    equipment.manufacturer = photo_analysis["manufacturer"]
+                if photo_analysis["model"] and not equipment.model:
+                    equipment.model = photo_analysis["model"]
+                serial = photo_analysis["serial_number"]
+                if serial and serial not in (equipment.notes or ""):
+                    note += f" Serial number: {serial}"
+            elif photo_url:
+                # No analysis available (no photo, or the vision call itself
+                # failed) -- fall back to just referencing the file, same as before.
+                note += f" Photo attached: {photo_url}"
+            equipment.notes = (equipment.notes or "") + note
+            db.add(equipment)
 
         flag.status = FlagStatus.resolved
         flag.resolved_at = datetime.utcnow()
@@ -575,6 +610,7 @@ async def address_flag(
                     "title": flag.title,
                     "details": details or None,
                     "photo_url": photo_url,
+                    "photo_analysis": photo_analysis["description"] if photo_analysis and photo_analysis["analysis_succeeded"] else None,
                 },
             )
         )
