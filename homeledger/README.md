@@ -132,7 +132,16 @@ GE); the rest return an honest "not implemented" rather than a guessed rule.
 `app/data/zip_fips_crosswalk.py` is a small, illustrative zip-to-county-FIPS
 table (the two live tools that need a county rather than a zip code) covering
 only the zip codes this repo actually seeds or exercises in evals -- not the
-full ~30,000-row Census crosswalk.
+full ~30,000-row Census crosswalk. A fourth, `app/data/repair_cost_estimates.py`,
+is a typical-repair-cost-range table (water heater, HVAC, refrigerator,
+dishwasher, washing machine, dryer, range) sourced from Angi's 2026 Cost
+Guide series -- the Equipment agent's new `lookup_repair_cost_estimate` tool
+uses it to sanity-check a mocked `get_contractor_quotes` result against a
+real-world prior. Same sandbox network caveat as the other real-data
+sources: these figures came from web search snippets of Angi's current
+pages, not a full page fetch (angi.com is blocked the same way the
+government APIs are) -- verify against the live pages before relying on
+exact values, not just their relative ordering.
 
 **Demo-day caveat**: these tools call real third-party government/nonprofit
 services HomeLedger doesn't control. They may be rate-limited, occasionally
@@ -815,6 +824,7 @@ homeledger/
       claims_stats.py         # III/ISO claim frequency/severity table
       serial_date_rules.py    # Manual serial-to-date decode rules
       zip_fips_crosswalk.py   # Small zip -> county FIPS lookup table
+      repair_cost_estimates.py # Angi 2026 typical repair cost ranges
     agents/
       base.py             # Tool dataclass, execute_tool, run_agent_loop
       onboarding_agent.py # Interactive multi-turn onboarding chat

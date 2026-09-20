@@ -3,7 +3,7 @@ from datetime import datetime
 from sqlalchemy.orm import Session
 
 from app.agents.base import Tool, run_agent_loop
-from app.data import component_lifespans, serial_date_rules
+from app.data import component_lifespans, repair_cost_estimates, serial_date_rules
 from app.models import AgentLogEntry, Equipment, EngagementProfile, FlagSeverity, FlagStatus, FlagType, LedgerFlag, RepairRecord
 from app.tools import mock_tools, real_data_tools
 
@@ -44,9 +44,14 @@ materially changes something.
 
 --- Real-data tools: weigh these the same way you already weigh verified vs. reported evidence ---
 
-lookup_lifespan gives you a documented industry-average prior (NAHB 2007) for a component type --
-use it when no better equipment-specific data exists, and note its age in your assessment when that
-matters (a 2007 study is a reasonable default, not a certainty). lookup_energy_star_spec gives you
+lookup_repair_cost_estimate gives you a real (Angi 2026 Cost Guide) typical repair cost range for an
+equipment category -- use it to sanity-check a mocked contractor quote from get_contractor_quotes
+before treating it as reasonable in your assessment. A quote outside the typical range isn't
+necessarily wrong (repairs vary by region and the specific failure), just worth noting as unusual
+rather than taking at face value. lookup_lifespan gives you a documented industry-average prior
+(NAHB 2007) for a component type -- use it when no better equipment-specific data exists, and note
+its age in your assessment when that matters (a 2007 study is a reasonable default, not a
+certainty). lookup_energy_star_spec gives you
 real certification data when a match exists, but the absence of a match is not itself informative --
 most equipment isn't ENERGY STAR rated at all, so don't treat "not found" as a negative signal.
 decode_manufacture_date gives you a manual best-effort estimate, always carrying a confidence of
@@ -144,6 +149,10 @@ def build_tools(home, tick: int) -> list[Tool]:
     def get_contractor_quotes_handler(db, home_id, equipment_category: str) -> dict:
         return {"quotes": mock_tools.get_contractor_quotes(equipment_category, home.zip_code)}
 
+    def lookup_repair_cost_estimate_handler(db, home_id, equipment_category: str) -> dict:
+        result = repair_cost_estimates.lookup_repair_cost_estimate(equipment_category)
+        return result if result is not None else {"error": f"no Angi 2026 Cost Guide entry for equipment_category={equipment_category!r}"}
+
     def lookup_equipment_spec_handler(db, home_id, manufacturer: str, model: str) -> dict:
         return mock_tools.lookup_equipment_spec(manufacturer, model)
 
@@ -230,6 +239,20 @@ def build_tools(home, tick: int) -> list[Tool]:
                 "required": ["equipment_category"],
             },
             handler=get_contractor_quotes_handler,
+        ),
+        Tool(
+            name="lookup_repair_cost_estimate",
+            description=(
+                "Look up a real (Angi 2026 Cost Guide) typical repair cost range for an equipment "
+                "category, to sanity-check a mocked contractor quote against a real-world prior -- "
+                "a quote well outside this range is worth a second look, not necessarily wrong."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {"equipment_category": {"type": "string"}},
+                "required": ["equipment_category"],
+            },
+            handler=lookup_repair_cost_estimate_handler,
         ),
         Tool(
             name="lookup_equipment_spec",

@@ -48,7 +48,7 @@ from app.models import (  # noqa: E402
     OnboardingSession,
     RepairRecord,
 )
-from app.data import claims_stats, component_lifespans, serial_date_rules, zip_fips_crosswalk  # noqa: E402
+from app.data import claims_stats, component_lifespans, repair_cost_estimates, serial_date_rules, zip_fips_crosswalk  # noqa: E402
 from app.seed import escalate_stale_flags, inject_tick_world_event, seed  # noqa: E402
 from app.tools import mock_tools, real_data_tools, vision_tools  # noqa: E402
 
@@ -1003,8 +1003,15 @@ def main():
     # --- real-data grounding: each new tool is registered on the correct agent ---
     equipment_tool_names = {t.name for t in equipment_agent.build_tools(home, tick)}
     check(
-        "check_recalls, lookup_energy_star_spec, lookup_lifespan, decode_manufacture_date are all registered on the Equipment agent",
-        {"check_recalls", "lookup_energy_star_spec", "lookup_lifespan", "decode_manufacture_date"} <= equipment_tool_names,
+        "check_recalls, lookup_energy_star_spec, lookup_lifespan, decode_manufacture_date, lookup_repair_cost_estimate are all registered on the Equipment agent",
+        {
+            "check_recalls",
+            "lookup_energy_star_spec",
+            "lookup_lifespan",
+            "decode_manufacture_date",
+            "lookup_repair_cost_estimate",
+        }
+        <= equipment_tool_names,
     )
     coverage_tool_names = {t.name for t in coverage_agent.build_tools(home, tick)}
     check(
@@ -1025,6 +1032,20 @@ def main():
         component_lifespans.lookup_lifespan("roof_asphalt_shingle") == {"years_low": 20, "years_high": 25, "source": "NAHB 2007"},
     )
     check("lookup_lifespan returns None for an unknown component_type", component_lifespans.lookup_lifespan("not_a_real_component") is None)
+    check(
+        "lookup_repair_cost_estimate returns the exact Angi 2026 entry for water_heater",
+        repair_cost_estimates.lookup_repair_cost_estimate("water_heater")
+        == {
+            "typical_low_usd": 228,
+            "typical_high_usd": 1017,
+            "average_usd": 615,
+            "source": "Angi 2026 Cost Guide (16,111 verified projects)",
+        },
+    )
+    check(
+        "lookup_repair_cost_estimate returns None for an unknown equipment_category",
+        repair_cost_estimates.lookup_repair_cost_estimate("not_a_real_category") is None,
+    )
     check(
         "lookup_claim_stats returns the exact III/ISO entry for fire_lightning",
         claims_stats.lookup_claim_stats("fire_lightning") == {"annual_frequency_pct": 0.23, "avg_severity_usd": 88000, "source": "III/ISO, 2019-2023 5yr avg"},
