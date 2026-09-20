@@ -3,7 +3,6 @@ __pycache__/
 venv/
 .env
 data/*.db
-data/eval_results_history.jsonl
 app/static/uploads/*
 !app/static/uploads/.gitkeep
 .pytest_cache/

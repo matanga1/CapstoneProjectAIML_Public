@@ -584,9 +584,16 @@ you want to keep it. A clean (all-PASS) run still deletes it as before.
 
 Every run appends a summary (timestamp, model, trial count, every
 scenario's pass rate, and each agent's confusion matrix) as one line of
-`data/eval_results_history.jsonl` -- a local, gitignored file, so this is
-your own running history, not something committed to the repo. Before
-appending, the script prints a **DRIFT VS. PREVIOUS RUN** section
+`data/eval_results_history.jsonl` -- tracked in git, not gitignored, so
+drift comparisons survive across CI runs instead of resetting to empty on
+every fresh checkout (which is what happened before this was tracked --
+every single CI run printed "no previous run," making the feature below
+silently dead). The `homeledger-evals.yml` workflow commits this file back
+to the branch after every run, pass or fail, with `[skip ci]` so it
+doesn't trigger HomeLedger CI or the Hugging Face sync workflow. A local
+run appends the same way; commit the result yourself if you want a local
+run to count toward the durable history. Before appending, the script
+prints a **DRIFT VS. PREVIOUS RUN** section
 comparing this run's per-agent accuracy and per-scenario pass rates
 against the immediately preceding entry, e.g.:
 

@@ -74,6 +74,14 @@ DB_FILE = "./data/eval_agents_tmp.db"
 if os.path.exists(DB_FILE):
     os.remove(DB_FILE)
 
+# Tracked in git (not gitignored) so drift comparisons survive across CI
+# runs, which use a fresh ephemeral checkout each time -- an untracked file
+# here would reset to empty every run and print "no previous run" forever,
+# which is exactly what happened before this was tracked. The
+# homeledger-evals.yml workflow commits this file back to the branch after
+# every run (pass or fail) with [skip ci], so it doesn't trigger other
+# workflows. A local run appends to it like any other run; commit the
+# result if you want it to count toward the durable history.
 HISTORY_FILE = "./data/eval_results_history.jsonl"
 
 from app.agents import coverage_agent, equipment_agent, maintenance_agent, onboarding_agent, orchestrator  # noqa: E402
