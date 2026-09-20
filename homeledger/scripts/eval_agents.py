@@ -812,6 +812,14 @@ def eval_maintenance_writes_task_on_heavy_rain_alert() -> None:
 
 
 def eval_maintenance_no_task_when_nothing_pending() -> None:
+    """Regression note: this used to mock the forecast but not the climate
+    zone, so "today" vs. the mocked first-frost-date gap (10-15, a fixed
+    calendar date) drifted with whatever day this actually ran -- ~25 days
+    out in late September, which turned out to sit squarely on the
+    Maintenance agent's own "approaching" ambiguity and made this scenario
+    flip pass/fail depending on the calendar, not on model quality. Mocking
+    a frost date 6 months out fixes it as unambiguously not-yet-approaching
+    regardless of when this eval actually runs."""
     db = SessionLocal()
     try:
         home = Home(address="5 Calm St", zip_code="85001", owner_name="Cal Mer", email="cal@example.com")
@@ -829,7 +837,11 @@ def eval_maintenance_no_task_when_nothing_pending() -> None:
             "temp_high_f": 88,
             "alerts": [],
         }
-        with patch.object(mock_tools, "get_weather_forecast", return_value=forced_forecast):
+        far_frost_date = (datetime.utcnow() + timedelta(days=180)).strftime("%m-%d")
+        forced_climate_zone = {"zone": "5a", "first_frost_date": far_frost_date, "last_frost_date": "04-15"}
+        with patch.object(mock_tools, "get_weather_forecast", return_value=forced_forecast), patch.object(
+            mock_tools, "get_climate_zone", return_value=forced_climate_zone
+        ):
             result = maintenance_agent.run(db, home, tick=1)
         actions = result["actions"]
         record(

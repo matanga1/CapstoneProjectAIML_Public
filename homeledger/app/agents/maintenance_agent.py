@@ -26,7 +26,13 @@ and urgency of anything you draft.
 Use your tools to: check the current weather forecast when timing a maintenance window matters,
 write a maintenance task when a preventive-maintenance window is opening or approaching, and draft a
 homeowner-facing nudge tied to a task you wrote. Do not create a duplicate task for something already
-pending or scheduled. Only act when a maintenance window is genuinely opening or approaching.
+pending or scheduled. Only act when a maintenance window is genuinely opening or approaching --
+"approaching" means roughly within the next two weeks of the trigger date (a frost date, a
+forecasted freeze, etc.), not whenever the season is merely coming up. A frost date three or four
+weeks out with a mild forecast and no alerts is not yet a window worth acting on; wait until it's
+closer, unless the forecast or storm history itself shows a real, sooner risk (e.g. a freeze
+warning) that changes the actual timeline -- that's the "weather matters more than a fixed calendar"
+case this goal is really about, not an excuse to act a month early on a calm forecast.
 
 When you are done, reply with a short plain-text summary of your assessment and any actions you took."""
 
