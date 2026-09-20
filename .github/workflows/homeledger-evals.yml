@@ -54,6 +54,14 @@ jobs:
           fi
           python scripts/eval_agents.py
 
+      # Reads the just-updated history file (no API key needed) to show
+      # stability across every recorded run, not just this one vs. the
+      # last -- runs whether the eval step above passed or failed, since a
+      # failing run's data point is exactly what stability tracking needs.
+      - name: Report pass-rate stability across full history
+        if: always()
+        run: python scripts/eval_stability_report.py
+
       # Runs whether the eval step above passed or failed -- a failing run's
       # results are exactly the signal drift-tracking exists to catch, so
       # they need to persist too, not just a clean run's. Committed straight

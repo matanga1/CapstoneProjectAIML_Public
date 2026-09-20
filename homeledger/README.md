@@ -611,6 +611,51 @@ that's how you'd notice, for example, an Anthropic model update quietly
 changing an agent's behavior on the same fixed scenarios, without having
 to remember last run's numbers yourself.
 
+### Tracking pass-rate stability over the full history
+
+The **DRIFT VS. PREVIOUS RUN** section above only compares this run
+against the immediately preceding one -- it can't tell you "this scenario
+is chronically flaky" versus "this scenario regressed once and then
+recovered" versus "this scenario has only ever been run once and nobody
+actually knows yet." `scripts/eval_stability_report.py` answers that by
+reading every entry in `data/eval_results_history.jsonl` and, for each
+scenario, showing its full sequence of observed pass rates rather than
+just the last two. It's wired into `homeledger-evals.yml` to print
+automatically after every real run, and can also be run standalone at any
+time (no API key needed -- it only reads the tracked history file):
+
+```bash
+python scripts/eval_stability_report.py
+```
+
+Each scenario lands in one bucket:
+
+- **Volatile** -- its pass rate has actually changed across observed
+  runs. This is the most actionable bucket and is exactly the class of
+  problem the Maintenance agent's "nothing pending" scenario turned out to
+  be (0% -> 40% -> 100% across three real runs) before its calendar-
+  dependent fixture bug was found and fixed.
+- **Chronically failing** -- every observed run failed. Worth treating
+  differently than "volatile": this is either a real, persistent judgment
+  gap in the agent/prompt, or a scenario whose assertion or fixture is
+  simply wrong -- not something a rerun will resolve on its own.
+- **Stable** -- the same pass rate on every observed run (whether that's
+  a steady 100%, a steady 0%, or a steady partial rate).
+- **Insufficient data** -- only one run has ever recorded it. Not the
+  same as "stable": one green run says nothing about consistency yet.
+- **Never observed** -- no recorded run has ever included this scenario
+  at all.
+
+**Read the coverage numbers, not just the verdicts.** Real eval runs are
+manual and billed, so `homeledger-evals.yml` runs are often scoped to a
+handful of scenarios via its `scenario_labels` input to control cost
+(exactly how the Maintenance flake above was investigated) rather than a
+full 44-scenario sweep every time. That means most of the golden set can
+sit in "never observed" for a long stretch -- that's a real, honest gap
+in what's actually been verified across time, not a bug in the report.
+Running `eval_agents.py` with no `scenario_labels` filter periodically is
+what turns "never observed" scenarios into real stability data.
+
 ### Mutation-testing the evals themselves
 
 A pass-rate report only tells you the model got it right on the scenarios
@@ -885,6 +930,9 @@ homeledger/
     mutation_test_eval_assertions.py # Checks the evals' own assertions
                           # actually discriminate right from wrong agent
                           # behavior -- no API key needed
+    eval_stability_report.py # Pass-rate stability across the full
+                          # eval_results_history.jsonl, not just the last
+                          # run -- no API key needed
   requirements.txt
   .env.example
   Dockerfile             # For Hugging Face Spaces (Docker SDK) / any
