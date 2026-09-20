@@ -103,7 +103,7 @@ from app.models import (  # noqa: E402
     OnboardingSession,
     TaskStatus,
 )
-from app.tools import mock_tools, real_data_tools  # noqa: E402
+from app.tools import mock_tools, real_data_tools, vision_tools  # noqa: E402
 
 TRIALS = int(os.environ.get("EVAL_TRIALS", "1"))
 
@@ -141,10 +141,17 @@ _real_create_message = agent_base.create_message
 
 def _tracking_create_message(*args, **kwargs):
     """Wraps the real create_message so every scenario's actual token usage
-    gets attributed to whichever scenario is currently running (see
-    run_scenario_trial, which patches this in only for the duration of
-    each trial). Never touches the production agent loop itself -- the
-    patch is applied and removed entirely within this eval script."""
+    gets attributed to whichever scenario is currently running. Patched
+    into every module that holds its own `create_message` name -- not just
+    app.agents.base (whose run_agent_loop every non-Onboarding agent goes
+    through), but also onboarding_agent and vision_tools, which each import
+    create_message directly rather than going through run_agent_loop. A
+    real full sweep caught this the hard way: Onboarding scenarios showed
+    0 tracked calls despite genuinely running real conversations, because
+    patching only app.agents.base missed onboarding_agent's own separate
+    name binding entirely. See run_scenario_trial, which patches this in
+    only for the duration of each trial -- never touches the production
+    agent loop itself."""
     response = _real_create_message(*args, **kwargs)
     if _current_scenario_label is not None and response.usage is not None:
         bucket = scenario_usage[_current_scenario_label]
@@ -2312,7 +2319,9 @@ def run_scenario_trial(scenario: Scenario) -> bool:
     before = len(results)
     _current_scenario_label = scenario.label
     try:
-        with patch.object(agent_base, "create_message", side_effect=_tracking_create_message):
+        with patch.object(agent_base, "create_message", side_effect=_tracking_create_message), patch.object(
+            onboarding_agent, "create_message", side_effect=_tracking_create_message
+        ), patch.object(vision_tools, "create_message", side_effect=_tracking_create_message):
             scenario.fn()
         ok = True
     except Exception as exc:  # noqa: BLE001 -- surface any failure as a graded result, not a crash
