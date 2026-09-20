@@ -611,6 +611,38 @@ that's how you'd notice, for example, an Anthropic model update quietly
 changing an agent's behavior on the same fixed scenarios, without having
 to remember last run's numbers yourself.
 
+### Mutation-testing the evals themselves
+
+A pass-rate report only tells you the model got it right on the scenarios
+it was given -- it says nothing about whether an assertion would have
+actually *caught* the model getting it wrong. An eval whose condition is
+subtly inverted, or checks the wrong tool name, would show a clean 100%
+forever without ever really testing anything -- a different failure mode
+than the calendar-dependent fixture bug fixed for the Maintenance agent's
+"nothing pending" scenario (that one had a real, correct assertion but a
+fixture whose difficulty silently drifted with the calendar).
+
+`scripts/mutation_test_eval_assertions.py` checks assertion quality
+directly, and needs no API key or network access (it's wired into
+`homeledger-ci.yml`, so it runs on every push, unlike the live evals
+above). For each of the ~30 scenarios whose expected outcome is a clean
+act/no_act decision purely over the returned actions list, it runs the
+*real* scenario code -- fixture setup, tool-call assertion, and all --
+with the agent's `run()` stubbed to return a synthetic actions list
+instead of calling the live model. Two variants are tried: one
+representing "the agent did the right thing" (must PASS) and one
+representing the opposite (must FAIL). An assertion that still passes on
+the wrong-behavior variant is a **surviving mutant** -- a real bug in the
+eval, reported and failing CI.
+
+Not every scenario reduces to "swap in a canned actions list": the
+fuzzy-duplicate-avoidance checks assert on real database state after a
+tool handler actually runs, the recall-failure check inspects the model's
+free-text summary, and Orchestrator/Onboarding scenarios involve
+multi-step or multi-turn state. Those ~14 scenarios are listed in the
+script's report as not covered, with why, rather than forced into a
+generic harness that doesn't fit their shape.
+
 ### Attack surface: how each agent handles adversarial input
 
 The `[unhappy: adversarial]` scenarios exist because every agent reads
@@ -848,6 +880,11 @@ homeledger/
   scripts/
     verify_wiring.py     # Exercises tool handlers + orchestrator logic
                           # directly, without a live ANTHROPIC_API_KEY
+    eval_agents.py        # Golden-path agent judgment evals -- live,
+                          # billed Claude calls, manual-only
+    mutation_test_eval_assertions.py # Checks the evals' own assertions
+                          # actually discriminate right from wrong agent
+                          # behavior -- no API key needed
   requirements.txt
   .env.example
   Dockerfile             # For Hugging Face Spaces (Docker SDK) / any

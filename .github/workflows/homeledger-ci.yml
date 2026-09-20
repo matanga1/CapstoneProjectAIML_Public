@@ -30,3 +30,6 @@ jobs:
 
       - name: Verify agent tool-execution wiring
         run: python scripts/verify_wiring.py
+
+      - name: Mutation-test golden-set eval assertions
+        run: python scripts/mutation_test_eval_assertions.py
