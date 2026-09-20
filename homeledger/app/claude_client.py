@@ -16,7 +16,7 @@ def get_client() -> Anthropic:
     return _client
 
 
-def create_message(system: str, messages: list, tools: list, max_tokens: int = 1500, tool_choice: dict | None = None):
+def create_message(system: str, messages: list, tools: list, max_tokens: int = 4096, tool_choice: dict | None = None):
     client = get_client()
     kwargs = {"model": settings.CLAUDE_MODEL, "max_tokens": max_tokens, "system": system, "messages": messages, "tools": tools}
     if tool_choice is not None:
