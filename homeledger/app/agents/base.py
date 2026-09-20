@@ -54,8 +54,13 @@ def run_agent_loop(
     dashboard's activity feed shows exactly what each agent saw, decided,
     and did.
 
-    Returns {"final_text": str, "actions": [...]} where actions is the list
-    of tool calls actually executed this tick.
+    Returns {"final_text": str, "actions": [...], "stop_reason": str} where
+    actions is the list of tool calls actually executed this tick and
+    stop_reason is the API's reason for ending the final turn (e.g.
+    "end_turn", "max_tokens") -- included because an empty final_text is
+    ambiguous on its own: it could mean "the model decided there was
+    nothing to say" or "the response got cut off before saying anything,"
+    and only stop_reason tells you which.
     """
     max_iterations = max_iterations or settings.MAX_AGENT_ITERATIONS
 
@@ -77,7 +82,7 @@ def run_agent_loop(
 
         if response.stop_reason != "tool_use":
             final_text = "".join(b.get("text", "") for b in content_blocks if b.get("type") == "text")
-            return {"final_text": final_text, "actions": actions_taken}
+            return {"final_text": final_text, "actions": actions_taken, "stop_reason": response.stop_reason}
 
         tool_results = []
         for block in response.content:
@@ -106,4 +111,4 @@ def run_agent_loop(
             )
         messages.append({"role": "user", "content": tool_results})
 
-    return {"final_text": "(max iterations reached without a final answer)", "actions": actions_taken}
+    return {"final_text": "(max iterations reached without a final answer)", "actions": actions_taken, "stop_reason": "max_iterations"}

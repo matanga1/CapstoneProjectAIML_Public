@@ -173,8 +173,14 @@ def record(label: str, passed: bool, detail: str = "") -> None:
 def _detail(result: dict) -> str:
     """Formats a failure detail combining the model's own plain-English
     summary of its reasoning with the structured tool calls it made --
-    printed on any FAIL so you can actually see *why*, not just *that*."""
-    return f"final_text: {result['final_text']!r}\nactions: {result['actions']}"
+    printed on any FAIL so you can actually see *why*, not just *that*.
+    Includes stop_reason (when the real agent loop provides it -- absent
+    from mutation_test_eval_assertions.py's synthetic result dicts) since
+    an empty final_text alone can't distinguish "decided there was nothing
+    to say" from "the response got cut off before saying anything"."""
+    stop_reason = result.get("stop_reason")
+    stop_reason_line = f"\nstop_reason: {stop_reason!r}" if stop_reason is not None else ""
+    return f"final_text: {result['final_text']!r}\nactions: {result['actions']}{stop_reason_line}"
 
 
 def _raised_flag_type(actions: list[dict], flag_type: str) -> bool:
