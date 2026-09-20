@@ -84,6 +84,7 @@ if os.path.exists(DB_FILE):
 # result if you want it to count toward the durable history.
 HISTORY_FILE = "./data/eval_results_history.jsonl"
 
+from app.agents import base as agent_base  # noqa: E402
 from app.agents import coverage_agent, equipment_agent, maintenance_agent, onboarding_agent, orchestrator  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.db import SessionLocal, init_db  # noqa: E402
@@ -109,6 +110,48 @@ TRIALS = int(os.environ.get("EVAL_TRIALS", "1"))
 PASS = "PASS"
 FAIL = "FAIL"
 results: list[tuple[str, bool]] = []
+
+# Real, verifiable per-model $ pricing for the cost-per-signal accounting
+# below -- intentionally left unset for any model without a filled-in
+# entry rather than guessing at a number, since a wrong $ figure is worse
+# than none. Anthropic's pricing changes over time and by plan; check
+# https://www.anthropic.com/pricing and add an entry keyed by
+# settings.CLAUDE_MODEL (USD per million tokens, input then output) if you
+# want $ estimates instead of just the real, always-accurate token counts.
+PRICING_USD_PER_MTOK: dict[str, tuple[float, float]] = {}
+
+
+def scenario_cost_usd(usage: dict) -> float | None:
+    prices = PRICING_USD_PER_MTOK.get(settings.CLAUDE_MODEL)
+    if prices is None:
+        return None
+    input_price, output_price = prices
+    return usage["input_tokens"] / 1_000_000 * input_price + usage["output_tokens"] / 1_000_000 * output_price
+
+
+# Real per-scenario token usage, attributed via _tracking_create_message
+# below -- not an estimate. Keyed by Scenario.label, accumulated across
+# every trial run in this process. Feeds both the "API COST THIS RUN"
+# section of main()'s report and, once persisted to HISTORY_FILE, the
+# standalone scripts/eval_cost_report.py's cross-run accounting.
+scenario_usage: dict[str, dict] = defaultdict(lambda: {"input_tokens": 0, "output_tokens": 0, "api_calls": 0})
+_current_scenario_label: str | None = None
+_real_create_message = agent_base.create_message
+
+
+def _tracking_create_message(*args, **kwargs):
+    """Wraps the real create_message so every scenario's actual token usage
+    gets attributed to whichever scenario is currently running (see
+    run_scenario_trial, which patches this in only for the duration of
+    each trial). Never touches the production agent loop itself -- the
+    patch is applied and removed entirely within this eval script."""
+    response = _real_create_message(*args, **kwargs)
+    if _current_scenario_label is not None and response.usage is not None:
+        bucket = scenario_usage[_current_scenario_label]
+        bucket["input_tokens"] += response.usage.input_tokens
+        bucket["output_tokens"] += response.usage.output_tokens
+        bucket["api_calls"] += 1
+    return response
 
 
 def record(label: str, passed: bool, detail: str = "") -> None:
@@ -2262,15 +2305,22 @@ if _LABEL_FILTER:
 
 def run_scenario_trial(scenario: Scenario) -> bool:
     """Runs one trial of a scenario and returns whether every check it made
-    (there can be more than one -- e.g. the orchestrator scenarios) passed."""
+    (there can be more than one -- e.g. the orchestrator scenarios) passed.
+    Wraps the call so any real API usage this trial makes gets attributed
+    to this scenario in scenario_usage -- see _tracking_create_message."""
+    global _current_scenario_label
     before = len(results)
+    _current_scenario_label = scenario.label
     try:
-        scenario.fn()
+        with patch.object(agent_base, "create_message", side_effect=_tracking_create_message):
+            scenario.fn()
         ok = True
     except Exception as exc:  # noqa: BLE001 -- surface any failure as a graded result, not a crash
         print(f"  [FAIL] raised {type(exc).__name__}: {exc}")
         results.append((f"{scenario.label} (exception)", False))
         ok = False
+    finally:
+        _current_scenario_label = None
     trial_checks = results[before:]
     if trial_checks:
         ok = ok and all(passed for _, passed in trial_checks)
@@ -2335,6 +2385,7 @@ def _build_history_entry(trial_outcomes: dict[str, list[bool]], matrices: dict[s
         "scenario_pass_rates": scenario_pass_rates,
         "confusion_matrices": matrices,
         "accuracy_by_agent": accuracy_by_agent,
+        "scenario_usage": dict(scenario_usage),
     }
 
 
@@ -2451,6 +2502,31 @@ def main() -> None:
         passed_count = sum(outcomes)
         tag = f"[{scenario.expected}]" if scenario.expected else "[task]"
         print(f"  {passed_count:>3}/{TRIALS} ({_rate(passed_count, TRIALS):>4}) {tag:<9} {scenario.agent}: {scenario.label}")
+
+    print("\n" + "=" * 60)
+    print("API COST THIS RUN")
+    print("=" * 60)
+    prices_known = settings.CLAUDE_MODEL in PRICING_USD_PER_MTOK
+    total_input = total_output = total_calls = 0
+    for scenario in SCENARIOS:
+        usage = scenario_usage.get(scenario.label, {"input_tokens": 0, "output_tokens": 0, "api_calls": 0})
+        total_input += usage["input_tokens"]
+        total_output += usage["output_tokens"]
+        total_calls += usage["api_calls"]
+        cost = scenario_cost_usd(usage)
+        cost_str = f"${cost:.4f}" if cost is not None else "n/a"
+        print(
+            f"  {usage['api_calls']:>3} call(s)  {usage['input_tokens']:>6} in / {usage['output_tokens']:>5} out tok  "
+            f"{cost_str:>8}  {scenario.label}"
+        )
+    total_cost = scenario_cost_usd({"input_tokens": total_input, "output_tokens": total_output})
+    total_cost_str = f", ~${total_cost:.4f}" if total_cost is not None else ""
+    print(f"\n  Total: {total_calls} API call(s), {total_input} input / {total_output} output tokens{total_cost_str}")
+    if not prices_known:
+        print(
+            f"  (no $ pricing configured for {settings.CLAUDE_MODEL} in PRICING_USD_PER_MTOK above -- "
+            "token counts here are real, the missing $ column just needs a verified rate filled in)"
+        )
 
     print("\n" + "=" * 60)
     print("CONFUSION MATRICES (act/no-act decisions only)")

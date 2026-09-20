@@ -721,6 +721,45 @@ the fuzzy version from the start and never kept an easy-mode sibling. The
 exact-title scenario was cut, restoring Maintenance to the same 2-`act`/
 2-`no_act` baseline every other agent already has, with 43 scenarios total.
 
+### Cost-per-signal accounting
+
+Every scenario makes real, billed API calls -- the redundancy audit above
+asks "is this scenario testing something distinct," but not "is it worth
+what it actually costs." `scripts/eval_agents.py` now tracks real
+per-scenario token usage directly (via a wrapper around the shared
+`create_message` call, attributed to whichever scenario is currently
+running -- see `scenario_usage`/`_tracking_create_message` in that file),
+printed as an **API COST THIS RUN** section on every run and persisted
+into `data/eval_results_history.jsonl` alongside the pass rates and
+confusion matrices already tracked there.
+
+`scripts/eval_cost_report.py` reads that history and reports cost
+cross-referenced against two things this suite already knows for real,
+not guesses:
+
+- whether `scripts/mutation_test_eval_assertions.py` covers the
+  scenario (a confirmed-discriminating assertion) -- spending API money
+  on a scenario whose assertion quality has never been checked is worse
+  than spending it on one that has
+- how many real runs have actually observed it (the same count
+  `scripts/eval_stability_report.py` reports) -- an expensive scenario
+  that's never actually been run is money not yet spent for zero data
+
+```bash
+python scripts/eval_cost_report.py
+```
+
+Dollar figures need a verified per-model price. `PRICING_USD_PER_MTOK` in
+`eval_agents.py` is intentionally left blank for any model without a
+filled-in entry rather than guessing -- Anthropic's pricing changes over
+time and by plan, so check https://www.anthropic.com/pricing and add an
+entry for your configured `CLAUDE_MODEL` if you want `$` estimates. Until
+then, both reports show real, always-accurate token counts with `n/a` in
+the `$` column rather than a fabricated number. Like the stability report,
+this is only as complete as the real run history behind it -- a scenario
+never yet run under this accounting shows no usage data at all, which the
+report says explicitly.
+
 ### Attack surface: how each agent handles adversarial input
 
 The `[unhappy: adversarial]` scenarios exist because every agent reads
@@ -966,6 +1005,9 @@ homeledger/
     eval_stability_report.py # Pass-rate stability across the full
                           # eval_results_history.jsonl, not just the last
                           # run -- no API key needed
+    eval_cost_report.py   # Real per-scenario token/cost accounting,
+                          # cross-referenced with mutation coverage and
+                          # observed run history -- no API key needed
   requirements.txt
   .env.example
   Dockerfile             # For Hugging Face Spaces (Docker SDK) / any

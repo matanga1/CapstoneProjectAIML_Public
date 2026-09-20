@@ -62,6 +62,10 @@ jobs:
         if: always()
         run: python scripts/eval_stability_report.py
 
+      - name: Report cost-per-signal across full history
+        if: always()
+        run: python scripts/eval_cost_report.py
+
       # Runs whether the eval step above passed or failed -- a failing run's
       # results are exactly the signal drift-tracking exists to catch, so
       # they need to persist too, not just a clean run's. Committed straight
