@@ -158,6 +158,22 @@ already had, so an occasional pricier-than-typical mock quote still shows
 up without every ordinary dishwasher or dryer quote looking artificially
 "outside the typical range" from mock-data noise alone.
 
+A fifth, `app/data/rebuild_cost_reference.py`, closes the largest remaining
+gap of this kind: `mock_tools.get_rebuild_cost_estimate` -- the figure the
+Coverage agent's primary dwelling-coverage-gap flag is actually compared
+against -- was pure flat-random ($260k-$420k) with no real anchor at all,
+and didn't even vary by zip code despite taking one as a parameter. The
+Coverage agent's new `lookup_rebuild_cost_reference` tool gives it a real
+national reference (NAHB's 2026 Cost of Construction Survey average for a
+~2,657 sqft home, excluding land -- the right basis for a rebuild-cost
+comparison, since land doesn't burn down -- and HomeAdvisor's 2026 range)
+to sanity-check that mocked figure against, the same discipline every
+other mocked cost figure in this app already gets. It's a single national
+number, not adjusted by region or home size (`Home` has no square-footage
+field to scale a per-sqft rate against, and construction cost swings 2-3x
+by region) -- an honest limitation noted in the tool's own docstring and
+system-prompt description, not glossed over.
+
 **Demo-day caveat**: these tools call real third-party government/nonprofit
 services HomeLedger doesn't control. They may be rate-limited, occasionally
 unavailable, or slow, especially during a live demo -- that's expected
@@ -1027,6 +1043,7 @@ homeledger/
       serial_date_rules.py    # Manual serial-to-date decode rules
       zip_fips_crosswalk.py   # Small zip -> county FIPS lookup table
       repair_cost_estimates.py # Angi 2026 typical repair cost ranges
+      rebuild_cost_reference.py # NAHB/HomeAdvisor 2026 national rebuild cost reference
     agents/
       base.py             # Tool dataclass, execute_tool, run_agent_loop
       onboarding_agent.py # Interactive multi-turn onboarding chat

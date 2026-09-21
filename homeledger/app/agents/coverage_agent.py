@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.agents.base import Tool, run_agent_loop
 from app.config import settings
-from app.data import claims_stats, zip_fips_crosswalk
+from app.data import claims_stats, rebuild_cost_reference, zip_fips_crosswalk
 from app.models import AgentLogEntry, EngagementProfile, Equipment, FlagStatus, FlagSeverity, FlagType, InsurancePolicy, LedgerFlag
 from app.tools import mock_tools, real_data_tools
 
@@ -79,6 +79,13 @@ Either way, an unknown hazard signal is one input among several, not a blocker: 
 that's already clear from get_rebuild_cost_estimate and the policy's own numbers is real and worth
 flagging on its own, with or without a usable hazard-risk reading.
 
+lookup_rebuild_cost_reference gives you a real (NAHB 2026 / HomeAdvisor 2026) national typical range
+for what a home costs to rebuild, to sanity-check get_rebuild_cost_estimate's mocked figure against a
+real-world prior before treating it as reasonable -- the same discipline lookup_claim_stats already
+gives you for peril severity. It's a single national figure, not adjusted for this home's size or
+region, so a mocked estimate outside it isn't necessarily wrong, just worth a second look rather than
+taken at face value.
+
 When you are done, reply with a short plain-text summary of your assessment and any actions you took."""
 
 
@@ -149,6 +156,9 @@ def build_perception(db: Session, home, tick: int) -> dict:
 def build_tools(home, tick: int) -> list[Tool]:
     def get_rebuild_cost_estimate_handler(db, home_id) -> dict:
         return mock_tools.get_rebuild_cost_estimate(home.zip_code)
+
+    def lookup_rebuild_cost_reference_handler(db, home_id) -> dict:
+        return rebuild_cost_reference.lookup_rebuild_cost_reference()
 
     def get_hazard_risk_handler(db, home_id) -> dict:
         county_fips = home.county_fips or zip_fips_crosswalk.zip_to_fips(home.zip_code)
@@ -243,6 +253,17 @@ def build_tools(home, tick: int) -> list[Tool]:
             description="Get a mocked dwelling replacement-cost estimate for the home's location.",
             input_schema={"type": "object", "properties": {}},
             handler=get_rebuild_cost_estimate_handler,
+        ),
+        Tool(
+            name="lookup_rebuild_cost_reference",
+            description=(
+                "Look up a real (NAHB 2026 / HomeAdvisor 2026) national typical range for what a "
+                "home costs to rebuild, to sanity-check a mocked get_rebuild_cost_estimate result "
+                "against a real-world prior -- a figure well outside this range is worth a second "
+                "look, not necessarily wrong."
+            ),
+            input_schema={"type": "object", "properties": {}},
+            handler=lookup_rebuild_cost_reference_handler,
         ),
         Tool(
             name="get_hazard_risk",
