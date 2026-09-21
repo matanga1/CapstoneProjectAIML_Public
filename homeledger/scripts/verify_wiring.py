@@ -48,7 +48,7 @@ from app.models import (  # noqa: E402
     OnboardingSession,
     RepairRecord,
 )
-from app.data import claims_stats, component_lifespans, repair_cost_estimates, serial_date_rules, zip_fips_crosswalk  # noqa: E402
+from app.data import claims_stats, component_lifespans, rebuild_cost_reference, repair_cost_estimates, serial_date_rules, zip_fips_crosswalk  # noqa: E402
 from app.seed import escalate_stale_flags, inject_tick_world_event, seed  # noqa: E402
 from app.tools import mock_tools, real_data_tools, vision_tools  # noqa: E402
 
@@ -1015,8 +1015,8 @@ def main():
     )
     coverage_tool_names = {t.name for t in coverage_agent.build_tools(home, tick)}
     check(
-        "get_hazard_risk and lookup_claim_stats are registered on the Coverage agent",
-        {"get_hazard_risk", "lookup_claim_stats"} <= coverage_tool_names,
+        "get_hazard_risk, lookup_claim_stats, and lookup_rebuild_cost_reference are registered on the Coverage agent",
+        {"get_hazard_risk", "lookup_claim_stats", "lookup_rebuild_cost_reference"} <= coverage_tool_names,
     )
     maintenance_tool_names = {t.name for t in maintenance_agent.build_tools(home, tick)}
     check("get_recent_storm_events is registered on the Maintenance agent", "get_recent_storm_events" in maintenance_tool_names)
@@ -1060,6 +1060,19 @@ def main():
         "every equipment_category with a real Angi repair-cost entry also has its own tuned mock "
         "CONTRACTOR_RATES range, not a silent fallback to the generic default",
         set(repair_cost_estimates.REPAIR_COST_ESTIMATES.keys()) <= (set(mock_tools.CONTRACTOR_RATES.keys()) - {"default"}),
+    )
+    check(
+        "lookup_rebuild_cost_reference returns the exact NAHB/HomeAdvisor 2026 national reference",
+        rebuild_cost_reference.lookup_rebuild_cost_reference()
+        == {
+            "typical_low_usd": 138937,
+            "typical_high_usd": 531294,
+            "average_usd": 428215,
+            "source": (
+                "NAHB 2026 Cost of Construction Survey (national average for a ~2,657 sqft finished home, "
+                "excludes land) / HomeAdvisor 2026 cost-to-build range"
+            ),
+        },
     )
     check(
         "lookup_claim_stats returns the exact III/ISO entry for fire_lightning",
