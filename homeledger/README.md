@@ -683,10 +683,27 @@ eval, reported and failing CI.
 Not every scenario reduces to "swap in a canned actions list": the
 fuzzy-duplicate-avoidance checks assert on real database state after a
 tool handler actually runs, the recall-failure check inspects the model's
-free-text summary, and Orchestrator/Onboarding scenarios involve
-multi-step or multi-turn state. Those ~14 scenarios are listed in the
-script's report as not covered, with why, rather than forced into a
-generic harness that doesn't fit their shape.
+free-text summary, and Onboarding scenarios involve multi-turn
+conversational state. Those ~10 scenarios are listed in the script's
+report as not covered, with why, rather than forced into a generic
+harness that doesn't fit their shape.
+
+The four Orchestrator scenarios are a related but distinct shape: each
+arbitrates *several* pending nudges at once and asserts on real
+`AgentLogEntry` ids created during that scenario's own DB fixture setup
+(which nudge got dispatched vs. queued), not a fixed id the generic
+harness could inject up front, and most check more than one decision per
+scenario (e.g. "every nudge gets resolved" *and* "the engagement profile
+gets updated"). Rather than leave these as "not covered," they get their
+own bespoke section: `agent_module.run()` is stubbed with a function
+(not a fixed value) that queries the real fixture's nudge ids at call
+time and builds a synthetic actions list from them, and each scenario's
+individual assertions are mutation-tested independently -- so a vacuous
+bug in one assertion can't hide behind a correctly-discriminating sibling
+assertion in the same scenario. This brings mutation coverage to every
+scenario whose assertion is reducible to "the right tool calls happened,"
+leaving only real-DB-side-effect, free-text, and multi-turn-conversation
+scenarios genuinely outside this harness's reach.
 
 ### Redundancy audit
 

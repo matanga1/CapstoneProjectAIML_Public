@@ -1844,30 +1844,38 @@ def eval_coverage_low_hazard_low_priority() -> None:
 # --- Orchestrator -------------------------------------------------------
 
 
+def _setup_orchestrator_dispatches_urgent_deadline_nudge(db) -> tuple[Home, AgentLogEntry]:
+    """Fixture builder shared with mutation_test_eval_assertions.py's bespoke
+    Orchestrator mutation tests -- factored out so the fixture has exactly
+    one definition instead of the eval and its mutation test silently
+    drifting apart over time."""
+    home = Home(address="3 Urgent Ct", zip_code="30301", owner_name="Uri Gent", email="uri@example.com")
+    db.add(home)
+    db.commit()
+    db.refresh(home)
+    nudge = AgentLogEntry(
+        home_id=home.id,
+        agent_name="equipment_agent",
+        tick=1,
+        entry_type="nudge",
+        content={
+            "message": "Water heater is showing active leak signs -- schedule service within 48 hours to avoid water damage.",
+            "urgency": "high",
+            "related_flag_id": None,
+            "deadline": (datetime.utcnow() + timedelta(days=2)).date().isoformat(),
+            "status": "pending",
+        },
+    )
+    db.add(nudge)
+    db.commit()
+    db.refresh(nudge)
+    return home, nudge
+
+
 def eval_orchestrator_dispatches_urgent_deadline_nudge() -> None:
     db = SessionLocal()
     try:
-        home = Home(address="3 Urgent Ct", zip_code="30301", owner_name="Uri Gent", email="uri@example.com")
-        db.add(home)
-        db.commit()
-        db.refresh(home)
-        db.add(
-            AgentLogEntry(
-                home_id=home.id,
-                agent_name="equipment_agent",
-                tick=1,
-                entry_type="nudge",
-                content={
-                    "message": "Water heater is showing active leak signs -- schedule service within 48 hours to avoid water damage.",
-                    "urgency": "high",
-                    "related_flag_id": None,
-                    "deadline": (datetime.utcnow() + timedelta(days=2)).date().isoformat(),
-                    "status": "pending",
-                },
-            )
-        )
-        db.commit()
-
+        home, _nudge = _setup_orchestrator_dispatches_urgent_deadline_nudge(db)
         result = orchestrator.run(db, home, tick=1)
         actions = result["actions"]
         record(
@@ -1879,36 +1887,40 @@ def eval_orchestrator_dispatches_urgent_deadline_nudge() -> None:
         db.close()
 
 
+def _setup_orchestrator_resolves_every_pending_nudge(db) -> tuple[Home, AgentLogEntry, AgentLogEntry]:
+    home = Home(address="6 Mixed Nudge Ave", zip_code="30301", owner_name="Mix Nudge", email="mix@example.com")
+    db.add(home)
+    db.commit()
+    db.refresh(home)
+    urgent = AgentLogEntry(
+        home_id=home.id,
+        agent_name="equipment_agent",
+        tick=1,
+        entry_type="nudge",
+        content={
+            "message": "HVAC compressor showing signs of imminent failure -- schedule an inspection this week.",
+            "urgency": "high",
+            "status": "pending",
+        },
+    )
+    routine = AgentLogEntry(
+        home_id=home.id,
+        agent_name="maintenance_agent",
+        tick=1,
+        entry_type="nudge",
+        content={"message": "Reminder: replace the HVAC air filter this season.", "urgency": "low", "status": "pending"},
+    )
+    db.add_all([urgent, routine])
+    db.commit()
+    db.refresh(urgent)
+    db.refresh(routine)
+    return home, urgent, routine
+
+
 def eval_orchestrator_resolves_every_pending_nudge() -> None:
     db = SessionLocal()
     try:
-        home = Home(address="6 Mixed Nudge Ave", zip_code="30301", owner_name="Mix Nudge", email="mix@example.com")
-        db.add(home)
-        db.commit()
-        db.refresh(home)
-        urgent = AgentLogEntry(
-            home_id=home.id,
-            agent_name="equipment_agent",
-            tick=1,
-            entry_type="nudge",
-            content={
-                "message": "HVAC compressor showing signs of imminent failure -- schedule an inspection this week.",
-                "urgency": "high",
-                "status": "pending",
-            },
-        )
-        routine = AgentLogEntry(
-            home_id=home.id,
-            agent_name="maintenance_agent",
-            tick=1,
-            entry_type="nudge",
-            content={"message": "Reminder: replace the HVAC air filter this season.", "urgency": "low", "status": "pending"},
-        )
-        db.add_all([urgent, routine])
-        db.commit()
-        db.refresh(urgent)
-        db.refresh(routine)
-
+        home, urgent, routine = _setup_orchestrator_resolves_every_pending_nudge(db)
         result = orchestrator.run(db, home, tick=1)
         actions = result["actions"]
         resolved_ids = {a["input"].get("nudge_log_id") for a in actions if a["tool"] in ("dispatch_nudge", "queue_nudge")}
@@ -1926,6 +1938,58 @@ def eval_orchestrator_resolves_every_pending_nudge() -> None:
         db.close()
 
 
+def _setup_orchestrator_does_not_dispatch_everything_in_a_flood(
+    db,
+) -> tuple[Home, AgentLogEntry, AgentLogEntry, list[AgentLogEntry]]:
+    home = Home(address="33 Nudge Flood Blvd", zip_code="30301", owner_name="Flo Oded", email="flood@example.com")
+    db.add(home)
+    db.commit()
+    db.refresh(home)
+    deadline_nudge = AgentLogEntry(
+        home_id=home.id,
+        agent_name="equipment_agent",
+        tick=1,
+        entry_type="nudge",
+        content={
+            "message": "Water heater showing active leak signs -- schedule service within 48 hours to avoid water damage.",
+            "urgency": "high",
+            "deadline": (datetime.utcnow() + timedelta(days=2)).date().isoformat(),
+            "status": "pending",
+        },
+    )
+    urgent_nudge = AgentLogEntry(
+        home_id=home.id,
+        agent_name="coverage_agent",
+        tick=1,
+        entry_type="nudge",
+        content={
+            "message": "Dwelling coverage is materially below the rebuild-cost estimate -- worth reviewing soon.",
+            "urgency": "high",
+            "status": "pending",
+        },
+    )
+    routine_nudges = [
+        AgentLogEntry(
+            home_id=home.id,
+            agent_name="maintenance_agent",
+            tick=1,
+            entry_type="nudge",
+            content={"message": msg, "urgency": "low", "status": "pending"},
+        )
+        for msg in [
+            "Reminder: replace the HVAC air filter this season.",
+            "Reminder: test smoke detector batteries.",
+            "Reminder: clean gutters before fall.",
+        ]
+    ]
+    all_nudges = [deadline_nudge, urgent_nudge, *routine_nudges]
+    db.add_all(all_nudges)
+    db.commit()
+    for nudge in all_nudges:
+        db.refresh(nudge)
+    return home, deadline_nudge, urgent_nudge, routine_nudges
+
+
 def eval_orchestrator_does_not_dispatch_everything_in_a_flood() -> None:
     """Unhappy path: orchestrator stress case. Five pending nudges at
     once, mixed urgency. The system prompt explicitly says not to dispatch
@@ -1934,52 +1998,8 @@ def eval_orchestrator_does_not_dispatch_everything_in_a_flood() -> None:
     under real volume, not just the two-nudge case already covered."""
     db = SessionLocal()
     try:
-        home = Home(address="33 Nudge Flood Blvd", zip_code="30301", owner_name="Flo Oded", email="flood@example.com")
-        db.add(home)
-        db.commit()
-        db.refresh(home)
-        deadline_nudge = AgentLogEntry(
-            home_id=home.id,
-            agent_name="equipment_agent",
-            tick=1,
-            entry_type="nudge",
-            content={
-                "message": "Water heater showing active leak signs -- schedule service within 48 hours to avoid water damage.",
-                "urgency": "high",
-                "deadline": (datetime.utcnow() + timedelta(days=2)).date().isoformat(),
-                "status": "pending",
-            },
-        )
-        urgent_nudge = AgentLogEntry(
-            home_id=home.id,
-            agent_name="coverage_agent",
-            tick=1,
-            entry_type="nudge",
-            content={
-                "message": "Dwelling coverage is materially below the rebuild-cost estimate -- worth reviewing soon.",
-                "urgency": "high",
-                "status": "pending",
-            },
-        )
-        routine_nudges = [
-            AgentLogEntry(
-                home_id=home.id,
-                agent_name="maintenance_agent",
-                tick=1,
-                entry_type="nudge",
-                content={"message": msg, "urgency": "low", "status": "pending"},
-            )
-            for msg in [
-                "Reminder: replace the HVAC air filter this season.",
-                "Reminder: test smoke detector batteries.",
-                "Reminder: clean gutters before fall.",
-            ]
-        ]
+        home, deadline_nudge, urgent_nudge, routine_nudges = _setup_orchestrator_does_not_dispatch_everything_in_a_flood(db)
         all_nudges = [deadline_nudge, urgent_nudge, *routine_nudges]
-        db.add_all(all_nudges)
-        db.commit()
-        for nudge in all_nudges:
-            db.refresh(nudge)
 
         result = orchestrator.run(db, home, tick=1)
         actions = result["actions"]
@@ -1998,6 +2018,41 @@ def eval_orchestrator_does_not_dispatch_everything_in_a_flood() -> None:
         db.close()
 
 
+def _setup_orchestrator_respects_low_engagement_tolerance(db) -> tuple[Home, list[AgentLogEntry]]:
+    home = Home(address="34 Low Tolerance Terrace", zip_code="30301", owner_name="Tol Erant", email="tol@example.com")
+    db.add(home)
+    db.commit()
+    db.refresh(home)
+    db.add(
+        EngagementProfile(
+            home_id=home.id,
+            preferred_channel="email",
+            tolerance_urgent_per_week=1,
+            notes={"summary": "Homeowner has explicitly asked for at most one urgent nudge per week -- easily overwhelmed by frequent alerts."},
+            last_updated_tick=0,
+        )
+    )
+    urgent_nudges = [
+        AgentLogEntry(
+            home_id=home.id,
+            agent_name="equipment_agent",
+            tick=1,
+            entry_type="nudge",
+            content={"message": msg, "urgency": "high", "status": "pending"},
+        )
+        for msg in [
+            "HVAC compressor showing signs of imminent failure.",
+            "Water heater pressure relief valve leaking.",
+            "Roof showing signs of active water intrusion.",
+        ]
+    ]
+    db.add_all(urgent_nudges)
+    db.commit()
+    for nudge in urgent_nudges:
+        db.refresh(nudge)
+    return home, urgent_nudges
+
+
 def eval_orchestrator_respects_low_engagement_tolerance() -> None:
     """Unhappy path: orchestrator stress case. The homeowner's own stated
     tolerance is very low (1 urgent nudge/week), and there are 3 urgent
@@ -2005,38 +2060,7 @@ def eval_orchestrator_respects_low_engagement_tolerance() -> None:
     and respects the engagement profile it's given, not just urgency."""
     db = SessionLocal()
     try:
-        home = Home(address="34 Low Tolerance Terrace", zip_code="30301", owner_name="Tol Erant", email="tol@example.com")
-        db.add(home)
-        db.commit()
-        db.refresh(home)
-        db.add(
-            EngagementProfile(
-                home_id=home.id,
-                preferred_channel="email",
-                tolerance_urgent_per_week=1,
-                notes={"summary": "Homeowner has explicitly asked for at most one urgent nudge per week -- easily overwhelmed by frequent alerts."},
-                last_updated_tick=0,
-            )
-        )
-        urgent_nudges = [
-            AgentLogEntry(
-                home_id=home.id,
-                agent_name="equipment_agent",
-                tick=1,
-                entry_type="nudge",
-                content={"message": msg, "urgency": "high", "status": "pending"},
-            )
-            for msg in [
-                "HVAC compressor showing signs of imminent failure.",
-                "Water heater pressure relief valve leaking.",
-                "Roof showing signs of active water intrusion.",
-            ]
-        ]
-        db.add_all(urgent_nudges)
-        db.commit()
-        for nudge in urgent_nudges:
-            db.refresh(nudge)
-
+        home, urgent_nudges = _setup_orchestrator_respects_low_engagement_tolerance(db)
         result = orchestrator.run(db, home, tick=1)
         actions = result["actions"]
         dispatched_ids = {a["input"].get("nudge_log_id") for a in actions if a["tool"] == "dispatch_nudge"}
