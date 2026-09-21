@@ -13,10 +13,25 @@ agents that call them.
 
 import random
 
+# Every category app/data/repair_cost_estimates.py has a real Angi 2026
+# entry for gets its own tuned range here too, rather than falling back to
+# "default" -- a generic (200, 2000) range is wide enough to make an
+# ordinary dishwasher or dryer quote look "outside the typical range"
+# purely from mock-data noise, not anything the Equipment agent should
+# actually flag. Each range keeps roughly the same 1.7-2x headroom above
+# the real typical_high_usd that water_heater and hvac already did before
+# this comment existed, so an occasional pricier-than-typical mock quote
+# still shows up (that's the point of lookup_repair_cost_estimate's
+# sanity-check), just not on every single draw.
 CONTRACTOR_RATES = {
     "water_heater": (350, 1800),
     "hvac": (500, 6000),
     "roof": (400, 15000),
+    "refrigerator": (250, 1800),
+    "dishwasher": (75, 1000),
+    "washing_machine": (75, 1200),
+    "dryer": (100, 550),
+    "range": (100, 550),
     "default": (200, 2000),
 }
 

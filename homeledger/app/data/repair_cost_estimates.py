@@ -20,6 +20,17 @@ Used for sanity-checking a contractor quote against a real-world prior --
 repair will actually cost. A quote outside the typical range isn't
 necessarily wrong (repairs vary by region, part availability, and the
 specific failure), just worth a second look.
+
+"roof" was added after every other category here already had one: it's
+one of only three categories mock_tools.CONTRACTOR_RATES special-cases
+(alongside water_heater and hvac, both already covered above) rather than
+falling back to its generic default range, and until this entry existed
+lookup_repair_cost_estimate("roof") silently returned no real anchor at
+all for the category with the widest, most volatile mock quote range.
+CONTRACTOR_RATES' own remaining rough spots (the appliance categories
+below that used to fall back to its generic default instead of a
+category-tuned range) were tightened to match this table's real ranges
+at the same time -- see mock_tools.py's CONTRACTOR_RATES.
 """
 
 REPAIR_COST_ESTIMATES: dict[str, dict] = {
@@ -64,6 +75,19 @@ REPAIR_COST_ESTIMATES: dict[str, dict] = {
         "typical_high_usd": 310,
         "average_usd": 190,
         "source": "Angi 2026 Cost Guide -- blends oven ($130-$310, avg $200) and stove ($108-$251, avg $179) repair figures",
+    },
+    "roof": {
+        "typical_low_usd": 395,
+        "typical_high_usd": 1967,
+        "average_usd": 1173,
+        # This is patch/leak-repair pricing, not a full roof replacement
+        # (which runs far higher, $8k-$25k+, and isn't what get_contractor_
+        # quotes' "roof" category is sanity-checking against here) -- Angi's
+        # own broader damage-severity range runs $150-$8,000, so a quote
+        # near either end of mock_tools.CONTRACTOR_RATES["roof"] isn't
+        # necessarily wrong, just worth the same second look every other
+        # category gets.
+        "source": "Angi 2026 Cost Guide -- roof repair (not replacement)",
     },
 }
 

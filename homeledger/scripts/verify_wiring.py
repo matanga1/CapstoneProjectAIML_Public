@@ -1043,8 +1043,23 @@ def main():
         },
     )
     check(
+        "lookup_repair_cost_estimate returns the exact Angi 2026 entry for roof",
+        repair_cost_estimates.lookup_repair_cost_estimate("roof")
+        == {
+            "typical_low_usd": 395,
+            "typical_high_usd": 1967,
+            "average_usd": 1173,
+            "source": "Angi 2026 Cost Guide -- roof repair (not replacement)",
+        },
+    )
+    check(
         "lookup_repair_cost_estimate returns None for an unknown equipment_category",
         repair_cost_estimates.lookup_repair_cost_estimate("not_a_real_category") is None,
+    )
+    check(
+        "every equipment_category with a real Angi repair-cost entry also has its own tuned mock "
+        "CONTRACTOR_RATES range, not a silent fallback to the generic default",
+        set(repair_cost_estimates.REPAIR_COST_ESTIMATES.keys()) <= (set(mock_tools.CONTRACTOR_RATES.keys()) - {"default"}),
     )
     check(
         "lookup_claim_stats returns the exact III/ISO entry for fire_lightning",

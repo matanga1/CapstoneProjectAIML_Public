@@ -133,15 +133,30 @@ GE); the rest return an honest "not implemented" rather than a guessed rule.
 table (the two live tools that need a county rather than a zip code) covering
 only the zip codes this repo actually seeds or exercises in evals -- not the
 full ~30,000-row Census crosswalk. A fourth, `app/data/repair_cost_estimates.py`,
-is a typical-repair-cost-range table (water heater, HVAC, refrigerator,
+is a typical-repair-cost-range table (water heater, HVAC, roof, refrigerator,
 dishwasher, washing machine, dryer, range) sourced from Angi's 2026 Cost
-Guide series -- the Equipment agent's new `lookup_repair_cost_estimate` tool
+Guide series -- the Equipment agent's `lookup_repair_cost_estimate` tool
 uses it to sanity-check a mocked `get_contractor_quotes` result against a
 real-world prior. Same sandbox network caveat as the other real-data
 sources: these figures came from web search snippets of Angi's current
 pages, not a full page fetch (angi.com is blocked the same way the
 government APIs are) -- verify against the live pages before relying on
 exact values, not just their relative ordering.
+
+`roof` was the one gap in this table: it's one of only three categories
+`mock_tools.CONTRACTOR_RATES` special-cases with its own mock quote range
+(alongside water heater and HVAC), but had no real Angi anchor to sanity-
+check against until now -- meaning the category with the widest, most
+volatile mock range ($400-$15,000, since it spans everything from a patch
+repair to a full replacement) was silently exempt from the real-data
+grounding every other category already got. `CONTRACTOR_RATES`' own
+remaining rough spots -- the five appliance categories that used to fall
+back to a generic `(200, 2000)` mock range instead of a category-tuned one
+-- were tightened at the same time, each keeping roughly the same 1.7-2x
+headroom above its real `typical_high_usd` that water heater and HVAC
+already had, so an occasional pricier-than-typical mock quote still shows
+up without every ordinary dishwasher or dryer quote looking artificially
+"outside the typical range" from mock-data noise alone.
 
 **Demo-day caveat**: these tools call real third-party government/nonprofit
 services HomeLedger doesn't control. They may be rate-limited, occasionally
