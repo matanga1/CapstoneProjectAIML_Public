@@ -682,9 +682,8 @@ eval, reported and failing CI.
 
 Not every scenario reduces to "swap in a canned actions list": the
 fuzzy-duplicate-avoidance checks assert on real database state after a
-tool handler actually runs, the recall-failure check inspects the model's
-free-text summary, and Onboarding scenarios involve multi-turn
-conversational state. Those ~10 scenarios are listed in the script's
+tool handler actually runs, and the recall-failure check inspects the
+model's free-text summary. Those 5 scenarios are listed in the script's
 report as not covered, with why, rather than forced into a generic
 harness that doesn't fit their shape.
 
@@ -700,10 +699,25 @@ own bespoke section: `agent_module.run()` is stubbed with a function
 time and builds a synthetic actions list from them, and each scenario's
 individual assertions are mutation-tested independently -- so a vacuous
 bug in one assertion can't hide behind a correctly-discriminating sibling
-assertion in the same scenario. This brings mutation coverage to every
-scenario whose assertion is reducible to "the right tool calls happened,"
-leaving only real-DB-side-effect, free-text, and multi-turn-conversation
-scenarios genuinely outside this harness's reach.
+assertion in the same scenario.
+
+The five Onboarding scenarios are a third shape again: `onboarding_agent`
+doesn't return an actions list at all -- `run_turn()` is called once per
+homeowner turn in a multi-turn conversation, pausing to persist state
+between calls, and each scenario's assertion checks real end-of-
+conversation DB state (was a home created, does it have a fabricated
+email, is equipment recorded at `reported` confidence) rather than a
+single return value. These get their own bespoke section too: `run_turn`
+is stubbed with a per-scenario "script" -- which real tool calls (if any)
+happen on each turn -- executed through the actual tool handlers via
+`app.agents.base.execute_tool`, so DB state changes for real exactly as
+it would from a genuine tool call, without a live model call driving
+which tool gets picked.
+
+Together these three sections bring mutation coverage to every scenario
+whose assertion is reducible to "the right tool calls happened, in the
+right shape" -- leaving only the handful of real-DB-side-effect and
+free-text scenarios genuinely outside this harness's reach.
 
 ### Redundancy audit
 
