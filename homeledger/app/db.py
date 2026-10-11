@@ -37,11 +37,39 @@ def _add_missing_columns() -> None:
                 conn.execute(text(stmt))
 
 
+def _add_missing_indexes() -> None:
+    """Same reasoning and same limits as _add_missing_columns() above, but
+    for indexes: a column marked index=True on a model only gets a real
+    index on a table create_all() creates fresh. On a table that already
+    existed (persistent Postgres surviving a redeploy), an index=True added
+    to the model later needs this to actually land. CREATE INDEX IF NOT
+    EXISTS is itself the concurrency-safety story here (no CONCURRENTLY,
+    so this does briefly lock the table -- acceptable for an occasional
+    index addition at startup at this project's scale, not for a hot table
+    under real write load at a bigger one)."""
+    inspector = inspect(engine)
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            if not inspector.has_table(table.name):
+                continue
+            existing_index_columns = set()
+            for index in inspector.get_indexes(table.name):
+                cols = index.get("column_names") or []
+                if len(cols) == 1:
+                    existing_index_columns.add(cols[0])
+            for column in table.columns:
+                if not column.index or column.name in existing_index_columns:
+                    continue
+                index_name = f"ix_{table.name}_{column.name}"
+                conn.execute(text(f'CREATE INDEX IF NOT EXISTS "{index_name}" ON "{table.name}" ("{column.name}")'))
+
+
 def init_db():
     from app import models  # noqa: F401 -- ensure models are registered on Base
 
     Base.metadata.create_all(bind=engine)
     _add_missing_columns()
+    _add_missing_indexes()
 
 
 def get_db():

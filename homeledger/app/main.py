@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import secrets
 import time
@@ -161,6 +162,27 @@ def on_startup() -> None:
     init_db()
     os.makedirs(UPLOADS_DIR, exist_ok=True)
 
+    # Loud, non-blocking warnings for the two config choices most likely to
+    # bite silently at real scale: the session-signing key still on its
+    # checked-in dev default (anyone who reads this public repo can forge a
+    # session cookie and read/act on any home_id), and SQLite still in use
+    # (fine for a single-process demo; it serializes writes and will throw
+    # "database is locked" under genuine concurrent access from more than
+    # one worker/process). Not fatal -- the demo is meant to run without
+    # either set -- but this must not go unnoticed on a real deploy.
+    logger = logging.getLogger(__name__)
+    if settings.SECRET_KEY == "dev-secret-key":
+        logger.warning(
+            "SECRET_KEY is still the checked-in dev default -- session cookies can be forged. "
+            "Set a real SECRET_KEY before any real/production deploy."
+        )
+    if settings.DATABASE_URL.startswith("sqlite"):
+        logger.warning(
+            "DATABASE_URL is SQLite -- data doesn't survive a redeploy on most hosts, and SQLite "
+            "serializes writes (no real concurrent-write support). Fine for a single-process demo; "
+            "set a real Postgres DATABASE_URL before running this with concurrent traffic."
+        )
+
 
 @app.get("/")
 def dashboard(request: Request):
@@ -289,32 +311,55 @@ def run_tick(request: Request):
         # dashboard and comparable across ticks, not just printed once and
         # lost -- this is a demo-prep/ops tool, not a permanent feature.
         timings: dict[str, float] = {}
+        failed_agents: list[str] = []
         tick_started_at = time.perf_counter()
-        try:
-            for label, agent in (
-                ("equipment_seconds", equipment_agent),
-                ("maintenance_seconds", maintenance_agent),
-                ("coverage_seconds", coverage_agent),
-                ("orchestrator_seconds", orchestrator),
-            ):
-                agent_started_at = time.perf_counter()
+        for label, agent in (
+            ("equipment_seconds", equipment_agent),
+            ("maintenance_seconds", maintenance_agent),
+            ("coverage_seconds", coverage_agent),
+            ("orchestrator_seconds", orchestrator),
+        ):
+            agent_started_at = time.perf_counter()
+            try:
                 agent.run(db, home, tick)
-                timings[label] = round(time.perf_counter() - agent_started_at, 2)
-        except RuntimeError as exc:
-            return RedirectResponse(f"/?error={exc}", status_code=303)
-        finally:
-            if timings:
+            except Exception as exc:
+                # One agent's failure -- a Claude API error (RuntimeError)
+                # or an unexpected bug -- must not silently skip the rest of
+                # the tick (e.g. the Orchestrator never dispatching nudges
+                # the other agents already drafted) or surface as a raw,
+                # unhandled 500 with no record of what happened. A failed
+                # call may have left a partial write (e.g. a tool call that
+                # committed before the agent loop errored) -- roll back
+                # only the uncommitted part of this agent's attempt so the
+                # next agent starts from a clean session state.
+                db.rollback()
+                logging.getLogger(__name__).exception("tick %s: %s failed", tick, agent.__name__)
+                failed_agents.append(agent.__name__.rsplit(".", 1)[-1])
                 db.add(
                     AgentLogEntry(
                         home_id=home.id,
                         agent_name="system",
                         tick=tick,
-                        entry_type="tick_timing",
-                        content={"total_seconds": round(time.perf_counter() - tick_started_at, 2), **timings},
+                        entry_type="tick_agent_error",
+                        content={"agent": agent.__name__, "error": str(exc)},
                     )
                 )
                 db.commit()
+            timings[label] = round(time.perf_counter() - agent_started_at, 2)
 
+        db.add(
+            AgentLogEntry(
+                home_id=home.id,
+                agent_name="system",
+                tick=tick,
+                entry_type="tick_timing",
+                content={"total_seconds": round(time.perf_counter() - tick_started_at, 2), **timings},
+            )
+        )
+        db.commit()
+
+        if failed_agents:
+            return RedirectResponse(f"/?error=Tick+{tick}:+{'+'.join(failed_agents)}+failed,+see+activity+log", status_code=303)
         return RedirectResponse("/", status_code=303)
     finally:
         db.close()
@@ -422,17 +467,20 @@ async def add_equipment(
             else:
                 final_notes = (f"{final_notes} " if final_notes else "") + f"Photo attached: {photo_url}"
 
-        equipment = Equipment(
-            home_id=home.id,
-            name=name,
-            category=category,
-            manufacturer=final_manufacturer,
-            model=final_model,
-            install_date=parse_flexible_date(install_date),
-            expected_lifespan_years=int(expected_lifespan_years) if expected_lifespan_years else None,
-            confidence=ConfidenceLevel(confidence),
-            notes=final_notes,
-        )
+        try:
+            equipment = Equipment(
+                home_id=home.id,
+                name=name,
+                category=category,
+                manufacturer=final_manufacturer,
+                model=final_model,
+                install_date=parse_flexible_date(install_date),
+                expected_lifespan_years=int(expected_lifespan_years) if expected_lifespan_years else None,
+                confidence=ConfidenceLevel(confidence),
+                notes=final_notes,
+            )
+        except ValueError:
+            return RedirectResponse("/?error=Invalid+equipment+field+value", status_code=303)
         db.add(equipment)
         db.commit()
         return RedirectResponse("/", status_code=303)
@@ -463,13 +511,19 @@ def edit_equipment(
         if equipment is None or equipment.home_id != home_id:
             return RedirectResponse("/", status_code=303)
 
+        try:
+            parsed_lifespan = int(expected_lifespan_years) if expected_lifespan_years else None
+            parsed_confidence = ConfidenceLevel(confidence)
+        except ValueError:
+            return RedirectResponse("/?error=Invalid+equipment+field+value", status_code=303)
+
         equipment.name = name
         equipment.category = category
         equipment.manufacturer = manufacturer or None
         equipment.model = model or None
         equipment.install_date = parse_flexible_date(install_date)
-        equipment.expected_lifespan_years = int(expected_lifespan_years) if expected_lifespan_years else None
-        equipment.confidence = ConfidenceLevel(confidence)
+        equipment.expected_lifespan_years = parsed_lifespan
+        equipment.confidence = parsed_confidence
         equipment.notes = notes or None
         equipment.updated_at = datetime.utcnow()
         db.add(equipment)

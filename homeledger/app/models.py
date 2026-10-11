@@ -79,7 +79,7 @@ class Equipment(Base):
     __tablename__ = "equipment"
 
     id = Column(Integer, primary_key=True)
-    home_id = Column(Integer, ForeignKey("homes.id"), nullable=False)
+    home_id = Column(Integer, ForeignKey("homes.id"), nullable=False, index=True)
     name = Column(String(120), nullable=False)
     category = Column(String(60), nullable=False)
     manufacturer = Column(String(120), nullable=True)
@@ -101,7 +101,7 @@ class RepairRecord(Base):
     __tablename__ = "repair_records"
 
     id = Column(Integer, primary_key=True)
-    equipment_id = Column(Integer, ForeignKey("equipment.id"), nullable=False)
+    equipment_id = Column(Integer, ForeignKey("equipment.id"), nullable=False, index=True)
     date = Column(DateTime, nullable=False)
     description = Column(Text, nullable=False)
     cost = Column(Float, nullable=True)
@@ -115,8 +115,8 @@ class MaintenanceTask(Base):
     __tablename__ = "maintenance_tasks"
 
     id = Column(Integer, primary_key=True)
-    home_id = Column(Integer, ForeignKey("homes.id"), nullable=False)
-    equipment_id = Column(Integer, ForeignKey("equipment.id"), nullable=True)
+    home_id = Column(Integer, ForeignKey("homes.id"), nullable=False, index=True)
+    equipment_id = Column(Integer, ForeignKey("equipment.id"), nullable=True, index=True)
     title = Column(String(200), nullable=False)
     description = Column(Text, nullable=True)
     trigger_reason = Column(String(200), nullable=True)
@@ -133,8 +133,8 @@ class LedgerFlag(Base):
     __tablename__ = "ledger_flags"
 
     id = Column(Integer, primary_key=True)
-    home_id = Column(Integer, ForeignKey("homes.id"), nullable=False)
-    equipment_id = Column(Integer, ForeignKey("equipment.id"), nullable=True)
+    home_id = Column(Integer, ForeignKey("homes.id"), nullable=False, index=True)
+    equipment_id = Column(Integer, ForeignKey("equipment.id"), nullable=True, index=True)
     severity = Column(Enum(FlagSeverity), nullable=False, default=FlagSeverity.info)
     title = Column(String(200), nullable=False)
     description = Column(Text, nullable=True)
@@ -166,10 +166,15 @@ class AgentLogEntry(Base):
     __tablename__ = "agent_log_entries"
 
     id = Column(Integer, primary_key=True)
-    home_id = Column(Integer, ForeignKey("homes.id"), nullable=False)
+    # By far the highest-volume table (every tick writes several rows per
+    # agent -- perceive/plan/tool_call/tool_result) and every dashboard/
+    # agent-perception query filters by home_id, several also by
+    # entry_type -- index both so this doesn't become a full-table scan as
+    # the log grows across many homes and ticks.
+    home_id = Column(Integer, ForeignKey("homes.id"), nullable=False, index=True)
     agent_name = Column(String(60), nullable=False)
     tick = Column(Integer, nullable=False, default=0)
-    entry_type = Column(String(40), nullable=False)
+    entry_type = Column(String(40), nullable=False, index=True)
     content = Column(JSON, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 

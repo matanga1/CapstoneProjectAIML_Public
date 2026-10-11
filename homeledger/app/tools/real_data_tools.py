@@ -136,6 +136,17 @@ _HAZARD_RISK_FAILURE = {
 }
 
 
+def _escape_single_quotes(value: str) -> str:
+    """Escapes a value for interpolation into a SQL-like where clause (SoQL,
+    ArcGIS REST query syntax) the way both dialects expect -- doubling a
+    literal single quote rather than closing the string early. Neither
+    Socrata's SoQL nor ArcGIS's REST query API supports parameterized/bound
+    queries from this client, so this is the actual injection defense for
+    county_fips/manufacturer/model values interpolated into `where` below,
+    not just a cosmetic escape."""
+    return (value or "").replace("'", "''")
+
+
 def get_hazard_risk(county_fips: str) -> dict:
     """LIVE: FEMA National Risk Index API -- real network call, no key required.
 
@@ -163,7 +174,7 @@ def get_hazard_risk(county_fips: str) -> dict:
             "https://services.arcgis.com/XG15cJAlne2vxtgt/arcgis/rest/services/"
             "National_Risk_Index_Counties/FeatureServer/0/query",
             params={
-                "where": f"STCOFIPS='{county_fips}'",
+                "where": f"STCOFIPS='{_escape_single_quotes(county_fips)}'",
                 "outFields": "RFLD_RISKR,CFLD_RISKR,WFIR_RISKR,HRCN_RISKR,WNTW_RISKR",
                 "f": "json",
             },
@@ -340,7 +351,10 @@ def lookup_energy_star_spec(product_type: str, manufacturer: str, model: str) ->
     try:
         results = client.get(
             dataset_id,
-            where=f"upper(brand_name)=upper('{manufacturer}') AND upper(model_number)=upper('{model}')",
+            where=(
+                f"upper(brand_name)=upper('{_escape_single_quotes(manufacturer)}') AND "
+                f"upper(model_number)=upper('{_escape_single_quotes(model)}')"
+            ),
             limit=1,
         )
     except Exception as exc:
