@@ -25,3 +25,17 @@ services:
       # homeledger/README.md "Free demo hosting" for setup steps.
       - key: DATABASE_URL
         sync: false
+      # Optional: Cloudflare R2 object storage for homeowner photo uploads,
+      # instead of local disk (which is wiped on every redeploy here, same
+      # reasoning as DATABASE_URL above). Leave unset to keep using local
+      # disk. See homeledger/README.md "Free demo hosting" for setup steps.
+      - key: R2_ACCOUNT_ID
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: R2_BUCKET
+        sync: false
+      - key: R2_PUBLIC_BASE_URL
+        sync: false

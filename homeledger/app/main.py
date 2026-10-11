@@ -5,7 +5,7 @@ import secrets
 import time
 from datetime import datetime, timedelta
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -31,14 +31,18 @@ from app.models import (
 from app.seed import escalate_stale_flags, inject_tick_world_event
 from app.tools import mock_tools, vision_tools
 from app.utils import parse_flexible_date
+from app import storage
 
-UPLOADS_DIR = "app/static/uploads"
+UPLOADS_DIR = storage.UPLOADS_DIR
 # Any homeowner-submitted photo (Mark Addressed evidence, or a spec-plate photo
-# attached while adding equipment) gets stored here and served back via the
-# existing /static mount, and analyzed by a real Claude vision call
-# (vision_tools.analyze_evidence_photo) -- see that module for the confidence-
-# tier note on why this never upgrades Equipment.confidence to "verified".
+# attached while adding equipment) is saved via app.storage (local disk by
+# default, Cloudflare R2 when configured -- see storage.py) and served back
+# via the existing /static mount when local, and analyzed by a real Claude
+# vision call (vision_tools.analyze_evidence_photo) -- see that module for
+# the confidence-tier note on why this never upgrades Equipment.confidence
+# to "verified".
 ALLOWED_PHOTO_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+_EXTENSION_TO_CONTENT_TYPE = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif"}
 
 
 class _PhotoUploadError(Exception):
@@ -60,9 +64,9 @@ async def _save_photo_upload(photo: UploadFile, filename_prefix: str) -> tuple[s
     if len(contents) > 8 * 1024 * 1024:
         raise _PhotoUploadError("/?error=Photo+too+large+(8MB+max)")
     safe_name = f"{filename_prefix}_{secrets.token_hex(6)}{ext}"
-    with open(os.path.join(UPLOADS_DIR, safe_name), "wb") as fh:
-        fh.write(contents)
-    return f"/static/uploads/{safe_name}", ext, contents
+    content_type = photo.content_type or _EXTENSION_TO_CONTENT_TYPE.get(ext, "application/octet-stream")
+    photo_url = storage.save_upload(contents, safe_name, content_type)
+    return photo_url, ext, contents
 
 app = FastAPI(title="HomeLedger")
 app.add_middleware(SessionMiddleware, secret_key=settings.SECRET_KEY)
@@ -272,6 +276,14 @@ def dashboard(request: Request):
             .first()
         )
 
+        # /tick returns immediately and runs the agents in the background
+        # (see _run_tick_agents) -- a tick_timing entry for the current
+        # tick number is how we know the background work has actually
+        # finished, since nothing else marks that transition.
+        tick_in_progress = home.current_tick > 0 and not (
+            latest_tick_timing is not None and latest_tick_timing.tick == home.current_tick
+        )
+
         tax_appeal_entry = (
             db.query(AgentLogEntry)
             .filter_by(home_id=home.id, entry_type="tax_appeal_event")
@@ -307,6 +319,7 @@ def dashboard(request: Request):
                 "agent_log": agent_log,
                 "homeowner_feed": homeowner_feed,
                 "latest_tick_timing": latest_tick_timing.content if latest_tick_timing else None,
+                "tick_in_progress": tick_in_progress,
                 "tax_appeal": tax_appeal_entry.content if tax_appeal_entry else None,
                 "appeal_started": appeal_started,
                 "error": request.query_params.get("error"),
@@ -316,8 +329,85 @@ def dashboard(request: Request):
         db.close()
 
 
+def _run_tick_agents(home_id: int, tick: int) -> None:
+    """The actual tick work -- scripted world events, the four agents'
+    real multi-turn Claude conversations, timing/error logging -- run via
+    BackgroundTasks (see run_tick below) so the HTTP response isn't held
+    open for however long four sequential Claude round-trips take. Opens
+    its own DB session: this runs after the request's response has
+    already been sent, by which point the request's own session is
+    closed, and a session must never be shared across that boundary."""
+    db = SessionLocal()
+    try:
+        home = db.get(Home, home_id)
+        if home is None:
+            return
+
+        inject_tick_world_event(db, home, tick)
+        escalate_stale_flags(db, home, tick)
+
+        # Timing instrumentation: each agent below is a real, multi-turn
+        # Claude conversation, so tick latency is dominated by API
+        # round-trips, not local work. Logged as its own AgentLogEntry
+        # (entry_type="tick_timing") so the breakdown is visible on the
+        # dashboard and comparable across ticks, not just printed once and
+        # lost -- this is a demo-prep/ops tool, not a permanent feature.
+        # Its presence for this tick is also how the dashboard knows the
+        # background tick has finished (see the "tick in progress" check
+        # in the dashboard route below).
+        timings: dict[str, float] = {}
+        tick_started_at = time.perf_counter()
+        for label, agent in (
+            ("equipment_seconds", equipment_agent),
+            ("maintenance_seconds", maintenance_agent),
+            ("coverage_seconds", coverage_agent),
+            ("orchestrator_seconds", orchestrator),
+        ):
+            agent_started_at = time.perf_counter()
+            try:
+                agent.run(db, home, tick)
+            except Exception as exc:
+                # One agent's failure -- a Claude API error (RuntimeError)
+                # or an unexpected bug -- must not silently skip the rest of
+                # the tick (e.g. the Orchestrator never dispatching nudges
+                # the other agents already drafted) or vanish with no
+                # record of what happened (there's no HTTP response left to
+                # carry an error banner on, since this runs in the
+                # background -- the activity log is the only place this
+                # can surface now). A failed call may have left a partial
+                # write (e.g. a tool call that committed before the agent
+                # loop errored) -- roll back only the uncommitted part of
+                # this agent's attempt so the next agent starts clean.
+                db.rollback()
+                logging.getLogger(__name__).exception("tick %s: %s failed", tick, agent.__name__)
+                db.add(
+                    AgentLogEntry(
+                        home_id=home.id,
+                        agent_name="system",
+                        tick=tick,
+                        entry_type="tick_agent_error",
+                        content={"agent": agent.__name__, "error": str(exc)},
+                    )
+                )
+                db.commit()
+            timings[label] = round(time.perf_counter() - agent_started_at, 2)
+
+        db.add(
+            AgentLogEntry(
+                home_id=home.id,
+                agent_name="system",
+                tick=tick,
+                entry_type="tick_timing",
+                content={"total_seconds": round(time.perf_counter() - tick_started_at, 2), **timings},
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+
 @app.post("/tick", dependencies=[Depends(verify_csrf)])
-def run_tick(request: Request):
+def run_tick(request: Request, background_tasks: BackgroundTasks):
     home_id = request.session.get("home_id")
     if not home_id:
         return RedirectResponse("/onboarding", status_code=303)
@@ -355,67 +445,13 @@ def run_tick(request: Request):
         tick = home.current_tick
         db.add(home)
         db.commit()
-        db.refresh(home)
 
-        inject_tick_world_event(db, home, tick)
-        escalate_stale_flags(db, home, tick)
-
-        # Timing instrumentation: each agent below is a real, multi-turn
-        # Claude conversation, so tick latency is dominated by API
-        # round-trips, not local work. Logged as its own AgentLogEntry
-        # (entry_type="tick_timing") so the breakdown is visible on the
-        # dashboard and comparable across ticks, not just printed once and
-        # lost -- this is a demo-prep/ops tool, not a permanent feature.
-        timings: dict[str, float] = {}
-        failed_agents: list[str] = []
-        tick_started_at = time.perf_counter()
-        for label, agent in (
-            ("equipment_seconds", equipment_agent),
-            ("maintenance_seconds", maintenance_agent),
-            ("coverage_seconds", coverage_agent),
-            ("orchestrator_seconds", orchestrator),
-        ):
-            agent_started_at = time.perf_counter()
-            try:
-                agent.run(db, home, tick)
-            except Exception as exc:
-                # One agent's failure -- a Claude API error (RuntimeError)
-                # or an unexpected bug -- must not silently skip the rest of
-                # the tick (e.g. the Orchestrator never dispatching nudges
-                # the other agents already drafted) or surface as a raw,
-                # unhandled 500 with no record of what happened. A failed
-                # call may have left a partial write (e.g. a tool call that
-                # committed before the agent loop errored) -- roll back
-                # only the uncommitted part of this agent's attempt so the
-                # next agent starts from a clean session state.
-                db.rollback()
-                logging.getLogger(__name__).exception("tick %s: %s failed", tick, agent.__name__)
-                failed_agents.append(agent.__name__.rsplit(".", 1)[-1])
-                db.add(
-                    AgentLogEntry(
-                        home_id=home.id,
-                        agent_name="system",
-                        tick=tick,
-                        entry_type="tick_agent_error",
-                        content={"agent": agent.__name__, "error": str(exc)},
-                    )
-                )
-                db.commit()
-            timings[label] = round(time.perf_counter() - agent_started_at, 2)
-
-        db.add(
-            AgentLogEntry(
-                home_id=home.id,
-                agent_name="system",
-                tick=tick,
-                entry_type="tick_timing",
-                content={"total_seconds": round(time.perf_counter() - tick_started_at, 2), **timings},
-            )
-        )
-        db.commit()
-
-        if failed_agents:
-            return RedirectResponse(f"/?error=Tick+{tick}:+{'+'.join(failed_agents)}+failed,+see+activity+log", status_code=303)
+        # The tick's real work (four sequential multi-turn Claude
+        # conversations) runs after this response is sent, not before --
+        # see _run_tick_agents above. The dashboard shows a "tick in
+        # progress" banner (keyed on whether this tick's tick_timing entry
+        # exists yet) and auto-refreshes until it's done.
+        background_tasks.add_task(_run_tick_agents, home.id, tick)
         return RedirectResponse("/", status_code=303)
     finally:
         db.close()

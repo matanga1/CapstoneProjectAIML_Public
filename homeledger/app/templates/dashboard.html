@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  {% if tick_in_progress %}<meta http-equiv="refresh" content="3">{% endif %}
   <title>HomeLedger</title>
   <link href="/static/style.css" rel="stylesheet">
 </head>
@@ -15,6 +16,9 @@
   <div class="container">
     {% if error %}
     <div class="alert alert-danger">Tick failed: {{ error }}</div>
+    {% endif %}
+    {% if tick_in_progress %}
+    <div class="alert alert-info">Tick {{ home.current_tick }} is still running in the background (four agents, real Claude calls) -- this page will refresh automatically.</div>
     {% endif %}
 
     <div class="page-header">

@@ -990,21 +990,37 @@ demo." Fixed in code:
   already hides from the homeowner feed (perceive/plan/tool_call/
   tool_result/decision/tick_timing/tick_agent_error) older than
   `--days` (default 90) -- it never touches a homeowner-visible entry.
+- **Object storage for uploaded photos** (`app/storage.py`) -- local
+  disk by default (fine for one demo instance), but switches to
+  Cloudflare R2 (an S3-compatible store, same `boto3` client as AWS S3,
+  chosen for its free tier: 10GB storage, no egress fees) the moment
+  `R2_ACCOUNT_ID`/`R2_ACCESS_KEY_ID`/`R2_SECRET_ACCESS_KEY`/`R2_BUCKET`/
+  `R2_PUBLIC_BASE_URL` are all set -- no caller code changes either way,
+  and an R2 call failing at runtime (bad credentials, bucket deleted)
+  falls back to local disk rather than breaking photo uploads. See "Free
+  demo hosting" below for how to actually create the bucket/token.
+- **Non-blocking `/tick`** -- the four agents' real, multi-turn Claude
+  conversations now run via FastAPI's `BackgroundTasks` (`main.py`'s
+  `_run_tick_agents`) instead of holding the HTTP response open for
+  however long that takes. The browser gets its redirect immediately;
+  the dashboard shows a "tick in progress" banner (and auto-refreshes
+  every 3s) until that tick's `tick_timing` entry shows up, confirming
+  the background work actually finished. This needed no new
+  infrastructure (no Celery/Redis) -- a real background *job queue* with
+  retry/backoff and multi-worker fanout is a different, bigger thing
+  this isn't, but it solves the actual pain point (a user staring at a
+  spinning tab) without it.
 
-Flagged, but deliberately **not** fixed here -- each needs real
-infrastructure or a credential this repo doesn't have, not just a code
-change:
+Flagged, but deliberately **not** fixed here -- each needs a real
+provisioned account/credential this session can't create on your
+behalf, not just a code change (the code above is already written to
+pick these up the moment they're set -- see "Free demo hosting" below):
 
-- **No object storage for uploaded photos** -- `UPLOADS_DIR` is local
-  disk, which doesn't survive a redeploy on most hosts and has no
-  per-session quota. Needs S3 (or equivalent) plus credentials.
-- **Synchronous, in-request agent execution** -- `/tick` blocks the HTTP
-  worker for four sequential multi-turn Claude conversations. Fine for
-  one demo user at a time; real concurrent traffic needs a background job
-  queue (Celery/RQ/arq), which needs a broker (Redis or similar).
+- **Actually creating the Neon/R2 accounts and pasting their credentials
+  into Render** -- the `DATABASE_URL`/R2 env var support above is real
+  and tested, but someone with account access has to go create them.
 - **SQLite's concurrency ceiling** -- already warned about at startup;
-  real multi-tenant traffic needs the Postgres `DATABASE_URL` path this
-  app already supports.
+  resolved the moment a real Postgres `DATABASE_URL` (e.g. Neon) is set.
 - **No business-rule review** of the thresholds embedded in code during
   development (10% savings materiality, 2-tick flag staleness, the IoT
   sensor's 0.3/0.7 risk tiers, etc.) -- these were reasonable engineering
@@ -1075,6 +1091,32 @@ From then on, onboarding a home once is enough -- it'll still be there
 the next time you (or Render, on a new push) redeploy. `psycopg2-binary`
 is already in `requirements.txt` so no other setup is needed for Postgres
 to work.
+
+#### Persistent photo storage (so uploaded photos survive a redeploy too)
+
+By the same reasoning as above: local disk (where photo uploads land by
+default) is wiped on every Render redeploy. `app/storage.py` already
+supports Cloudflare R2 (an S3-compatible object store) as a drop-in --
+set these five env vars and every new upload goes there instead, with
+zero other code changes:
+
+1. Create a free Cloudflare account, then **R2 Object Storage** -> create
+   a bucket (any name). The free tier (10GB storage, no egress fees) is
+   far more than a demo needs.
+2. **R2** -> **Manage API Tokens** -> create a token with read/write
+   access to that bucket. Note the **Access Key ID** and **Secret Access
+   Key** it gives you (shown once).
+3. On the bucket's **Settings** tab, enable **Public Access** via the
+   bucket's own `r2.dev` subdomain (simplest option -- a custom domain
+   works too, but isn't necessary for a demo). Copy that public URL.
+4. On Render: your service -> **Environment** -> set `R2_ACCOUNT_ID`
+   (shown on the R2 overview page), `R2_ACCESS_KEY_ID`,
+   `R2_SECRET_ACCESS_KEY`, `R2_BUCKET` (the bucket name), and
+   `R2_PUBLIC_BASE_URL` (the `r2.dev` URL from step 3) -> save. Render
+   redeploys automatically.
+
+From then on, every new photo upload goes to R2 instead of local disk.
+Leave any of the five unset to keep using local disk exactly as before.
 
 ### Hugging Face Spaces (alternate, may require a paid plan)
 

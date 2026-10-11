@@ -398,6 +398,12 @@ tr:last-child td {
   border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
 }
 
+.alert-info {
+  background-color: var(--info-soft);
+  color: var(--info);
+  border: 1px solid color-mix(in srgb, var(--info) 35%, transparent);
+}
+
 .equipment-notes {
   white-space: pre-wrap;
   background: var(--warning-soft);

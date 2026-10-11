@@ -15,7 +15,7 @@ import json
 import os
 import sys
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import requests
 
@@ -51,6 +51,7 @@ from app.models import (  # noqa: E402
 from app.data import census_regions, claims_stats, component_lifespans, premium_reference, rebuild_cost_reference, repair_cost_estimates, serial_date_rules, zip_fips_crosswalk  # noqa: E402
 from app.seed import escalate_stale_flags, inject_tick_world_event, seed  # noqa: E402
 from app.tools import mock_tools, real_data_tools, vision_tools  # noqa: E402
+from app import storage  # noqa: E402
 
 PASS = "PASS"
 FAIL = "FAIL"
@@ -1271,6 +1272,54 @@ def main():
     check("_parse_noaa_damage parses '25.00K' as 25000.0", real_data_tools._parse_noaa_damage("25.00K") == 25000.0)
     check("_parse_noaa_damage parses '1.50M' as 1500000.0", real_data_tools._parse_noaa_damage("1.50M") == 1500000.0)
     check("_parse_noaa_damage returns None for an empty string", real_data_tools._parse_noaa_damage("") is None)
+
+    # --- app.storage: R2 upload/delete/fallback, with a mocked R2 client --
+    # no real credentials needed or used, this only checks the module's own
+    # routing logic (R2 path when configured, local-disk fallback on an
+    # R2 failure, delete-key extraction from a stored URL) ---
+    _real_r2_configured, _real_r2_bucket, _real_r2_base_url, _real_get_r2_client = (
+        storage.R2_CONFIGURED,
+        storage.R2_BUCKET,
+        storage.R2_PUBLIC_BASE_URL,
+        storage._get_r2_client,
+    )
+    try:
+        storage.R2_CONFIGURED = True
+        storage.R2_BUCKET = "test-bucket"
+        storage.R2_PUBLIC_BASE_URL = "https://cdn.example.com"
+        fake_r2_client = MagicMock()
+        storage._get_r2_client = lambda: fake_r2_client
+
+        r2_upload_url = storage.save_upload(b"fake-bytes", "verify_wiring_test.jpg", "image/jpeg")
+        check(
+            "storage.save_upload uploads to R2 and returns its public URL when R2 is configured",
+            r2_upload_url == "https://cdn.example.com/verify_wiring_test.jpg"
+            and fake_r2_client.put_object.call_args.kwargs
+            == {"Bucket": "test-bucket", "Key": "verify_wiring_test.jpg", "Body": b"fake-bytes", "ContentType": "image/jpeg"},
+        )
+
+        storage.delete_upload(r2_upload_url)
+        check(
+            "storage.delete_upload extracts the right key from an R2 URL and deletes it",
+            fake_r2_client.delete_object.call_args.kwargs == {"Bucket": "test-bucket", "Key": "verify_wiring_test.jpg"},
+        )
+
+        fake_r2_client.put_object.side_effect = Exception("simulated R2 outage")
+        fallback_url = storage.save_upload(b"fake-bytes-2", "verify_wiring_fallback_test.jpg", "image/jpeg")
+        fallback_disk_path = os.path.join(storage.UPLOADS_DIR, "verify_wiring_fallback_test.jpg")
+        check(
+            "storage.save_upload falls back to local disk when the R2 call itself fails",
+            fallback_url == "/static/uploads/verify_wiring_fallback_test.jpg" and os.path.exists(fallback_disk_path),
+        )
+        if os.path.exists(fallback_disk_path):
+            os.remove(fallback_disk_path)
+    finally:
+        storage.R2_CONFIGURED, storage.R2_BUCKET, storage.R2_PUBLIC_BASE_URL, storage._get_r2_client = (
+            _real_r2_configured,
+            _real_r2_bucket,
+            _real_r2_base_url,
+            _real_get_r2_client,
+        )
 
     # --- orchestrator no-ops cleanly when there's nothing pending ---
     empty_run_result = orchestrator.run(db, home, tick)
