@@ -10,6 +10,12 @@ class Settings:
     ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY")
     CLAUDE_MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5")
     MAX_AGENT_ITERATIONS = int(os.environ.get("MAX_AGENT_ITERATIONS", "4"))
+    # Rate limit on /tick, the one route that makes four real, billed Claude
+    # API calls back to back. A low default keeps the demo responsive to
+    # repeated clicking without feeling throttled; raise this substantially
+    # (e.g. 60-300) before any real deploy where ticks aren't admin-driven,
+    # since this is the main lever against runaway API cost from one home.
+    MIN_TICK_INTERVAL_SECONDS = int(os.environ.get("MIN_TICK_INTERVAL_SECONDS", "5"))
     # A/B lever for the Coverage agent's gap-finding vs. savings behavior --
     # "both" | "gap_only" | "savings_only". Applies to any home whose own
     # Home.coverage_mode is unset (None), so abandoning one arm later is

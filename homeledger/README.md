@@ -945,6 +945,71 @@ Per-agent surface summary:
   `entry.home_id != home.id` check; `scripts/verify_wiring.py` now asserts
   a cross-home nudge id is rejected.
 
+## Production-readiness notes
+
+A deliberate engineering/QA pass over everything built so far, focused on
+"would this hold up at real scale/production traffic, not just as a
+demo." Fixed in code:
+
+- **DB indexes** on every FK/hot-filter column (`Equipment.home_id`,
+  `LedgerFlag.home_id`/`equipment_id`, `MaintenanceTask.home_id`/
+  `equipment_id`, `RepairRecord.equipment_id`, `AgentLogEntry.home_id`/
+  `entry_type`) -- `AgentLogEntry` especially, since it's the
+  highest-volume table and every dashboard/perception query filters by
+  `home_id`. `db.py`'s `_add_missing_indexes()` backfills these onto an
+  already-live table too, not just a freshly created one.
+- **Rate limiting on `/tick`** -- `MIN_TICK_INTERVAL_SECONDS` (default 5s)
+  via an atomic `UPDATE ... WHERE last_tick_at <= cutoff` against
+  `Home.last_tick_at`, which doubles as a concurrency guard against two
+  `/tick` requests for the same home racing each other. Every tick makes
+  four real, billed Claude API calls -- raise this substantially (e.g.
+  60-300) before any deploy where ticks aren't admin-driven; this is the
+  main lever against runaway API cost from one home.
+- **CSRF protection** on every state-changing POST route -- a per-session
+  token (`main.py`'s `csrf_token()` template global + `verify_csrf`
+  dependency), on top of (not instead of) the session cookie's own
+  `SameSite=Lax` default.
+- **Tick resilience** -- `/tick` catches each of the four agents'
+  failures independently (a Claude API hiccup, or a plain bug) instead of
+  aborting the whole tick on the first one; each failure rolls back and
+  logs a `tick_agent_error` entry instead of silently skipping the rest
+  or surfacing a raw 500.
+- **Graceful handling of malformed equipment-form input** instead of an
+  unhandled 500.
+- **Injection fix** in `real_data_tools.py` -- `manufacturer`/`model`/
+  `county_fips` are now escaped before interpolation into the SoQL/ArcGIS
+  `where` clauses those two live lookups build (neither client supports
+  parameterized queries from here).
+- **Startup warnings** (non-blocking) if `SECRET_KEY` is still the
+  checked-in dev default or `DATABASE_URL` is still SQLite -- both are
+  the right default for this demo, but silent landmines in a real deploy.
+- **`scripts/prune_agent_log.py`** -- `AgentLogEntry` has no retention
+  policy and grows forever (every tick writes several rows per agent).
+  This opt-in tool (dry-run by default, `--apply` to actually delete)
+  prunes only the internal-reasoning entry types `_humanize_entry()`
+  already hides from the homeowner feed (perceive/plan/tool_call/
+  tool_result/decision/tick_timing/tick_agent_error) older than
+  `--days` (default 90) -- it never touches a homeowner-visible entry.
+
+Flagged, but deliberately **not** fixed here -- each needs real
+infrastructure or a credential this repo doesn't have, not just a code
+change:
+
+- **No object storage for uploaded photos** -- `UPLOADS_DIR` is local
+  disk, which doesn't survive a redeploy on most hosts and has no
+  per-session quota. Needs S3 (or equivalent) plus credentials.
+- **Synchronous, in-request agent execution** -- `/tick` blocks the HTTP
+  worker for four sequential multi-turn Claude conversations. Fine for
+  one demo user at a time; real concurrent traffic needs a background job
+  queue (Celery/RQ/arq), which needs a broker (Redis or similar).
+- **SQLite's concurrency ceiling** -- already warned about at startup;
+  real multi-tenant traffic needs the Postgres `DATABASE_URL` path this
+  app already supports.
+- **No business-rule review** of the thresholds embedded in code during
+  development (10% savings materiality, 2-tick flag staleness, the IoT
+  sensor's 0.3/0.7 risk tiers, etc.) -- these were reasonable engineering
+  guesses to ship something testable, not validated product decisions.
+
 ## Free demo hosting
 
 **Recommended: Render**, below. Hugging Face Spaces was the original plan
@@ -1138,6 +1203,9 @@ homeledger/
     eval_cost_report.py   # Real per-scenario token/cost accounting,
                           # cross-referenced with mutation coverage and
                           # observed run history -- no API key needed
+    prune_agent_log.py    # Opt-in AgentLogEntry retention (dry-run by
+                          # default); never touches homeowner-visible
+                          # entry types
   requirements.txt
   .env.example
   Dockerfile             # For Hugging Face Spaces (Docker SDK) / any

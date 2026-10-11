@@ -60,6 +60,13 @@ class Home(Base):
     # than backfilled eagerly. Plain String, same auto-migration reasoning
     # as coverage_mode/flag_type.
     county_fips = Column(String(5), nullable=True)
+    # Rate-limit + concurrency guard for /tick (see main.py's run_tick): an
+    # atomic "only update if enough time has passed" UPDATE against this
+    # column both throttles how often a home can trigger real, billed
+    # Claude API calls, and -- as a side effect of being atomic -- doubles
+    # as a mutex against two concurrent /tick requests for the same home
+    # (e.g. a double-click, or two browser tabs) racing each other.
+    last_tick_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 

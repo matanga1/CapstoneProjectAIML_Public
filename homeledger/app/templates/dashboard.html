@@ -25,9 +25,11 @@
       <div class="page-header-actions-wrap">
         <div class="page-header-actions">
           <form action="/tick" method="post">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
             <button type="submit" class="btn btn-primary">Run Next Tick</button>
           </form>
           <form action="/reset" method="post" onsubmit="return confirm('Reset the demo story back to tick 0? This clears flags, tasks, repair history, and the agent log for this home -- equipment and the insurance policy stay.');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
             <button type="submit" class="btn btn-secondary">Reset Demo</button>
           </form>
         </div>
@@ -84,11 +86,13 @@
           </div>
           <div class="needs-attention-actions mt-2">
             <form action="/flag/{{ f.id }}/address" method="post" enctype="multipart/form-data" class="quick-form needs-attention-address-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
               <input type="text" name="details" placeholder="What did you do about it? (optional)">
               <input type="file" name="photo" accept="image/*" class="photo-input" title="Attach a photo (optional)">
               <button type="submit" class="btn btn-primary btn-sm">Mark Addressed</button>
             </form>
             <form action="/flag/{{ f.id }}/snooze" method="post" class="quick-form needs-attention-snooze-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
               <input type="number" name="ticks" value="3" min="1" max="52" title="Snooze for this many ticks">
               <span class="text-muted small">ticks</span>
               <button type="submit" class="btn btn-secondary btn-sm">Snooze</button>
@@ -107,6 +111,7 @@
             ${{ "{:,.0f}".format(tax_appeal.potential_annual_savings) }}/year.
           </div>
           <form action="/tax-appeal/start" method="post" class="mt-2">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
             <button type="submit" class="btn btn-primary">Start Appeal</button>
           </form>
         </div>
@@ -154,6 +159,7 @@
         <div class="card homeowner-card">
           <div class="card-header"><h3>Link Insurance Policy</h3></div>
           <form action="/insurance/link" method="post" class="quick-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
             <input type="text" name="policy_number" placeholder="Policy number, e.g. HO-3-TEST-001" required>
             <button type="submit" class="btn btn-primary">Link Policy</button>
           </form>
@@ -171,10 +177,12 @@
             {% if item.entry.entry_type == "nudge" %}
             <div class="nudge-response-actions">
               <form action="/nudge/{{ item.entry.id }}/respond" method="post">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
                 <input type="hidden" name="response" value="engaged">
                 <button type="submit" class="btn btn-primary btn-sm">I'm on it</button>
               </form>
               <form action="/nudge/{{ item.entry.id }}/respond" method="post">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
                 <input type="hidden" name="response" value="dismissed">
                 <button type="submit" class="btn btn-secondary btn-sm">Dismiss</button>
               </form>
@@ -196,6 +204,7 @@
         <h2>Contact Info</h2>
         <div class="card">
           <form action="/home/contact" method="post" class="form-grid">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
             <label>Name<input type="text" name="owner_name" value="{{ home.owner_name }}" required></label>
             <label>Email
               <input type="email" name="email" value="{{ home.email or '' }}" required>
@@ -221,6 +230,7 @@
             </span>
           </div>
           <form action="/equipment/{{ e.id }}" method="post" class="form-grid">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
             <label>Name<input type="text" name="name" value="{{ e.name }}" required></label>
             <label>Category<input type="text" name="category" value="{{ e.category }}" required></label>
             <label>Manufacturer<input type="text" name="manufacturer" value="{{ e.manufacturer or '' }}"></label>
@@ -253,6 +263,7 @@
         <div class="card">
           <div class="card-header"><h3>Add Equipment</h3></div>
           <form action="/equipment" method="post" enctype="multipart/form-data" class="form-grid">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
             <label>Name<input type="text" name="name" placeholder="Basement Water Heater" required></label>
             <label>Category<input type="text" name="category" placeholder="water_heater, hvac, roof, ..." required></label>
             <label>Manufacturer<input type="text" name="manufacturer"></label>
@@ -307,6 +318,7 @@
             {% endif %}
           </div>
           <form action="/insurance/link" method="post" class="quick-form mt-2">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
             <input type="text" name="policy_number" placeholder="Policy number to replace with (testing)" required>
             <button type="submit" class="btn btn-secondary">Replace Policy</button>
           </form>
@@ -316,6 +328,7 @@
         <div class="card">
           <div class="card-header"><h3>Link Insurance Policy</h3></div>
           <form action="/insurance/link" method="post" class="quick-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
             <input type="text" name="policy_number" placeholder="Policy number, e.g. HO-3-TEST-001" required>
             <button type="submit" class="btn btn-primary">Link Policy</button>
           </form>
@@ -328,6 +341,7 @@
         <div class="card">
           <div class="card-header"><h3>Report a Renovation or Major Update</h3></div>
           <form action="/home/renovation" method="post" class="quick-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
             <input type="text" name="description" placeholder="e.g. Finished the basement, added a pool" required>
             <input type="text" name="estimated_cost" placeholder="Estimated cost (optional)">
             <button type="submit" class="btn btn-secondary">Report</button>

@@ -474,10 +474,62 @@ def main():
     # --- /nudge/{id}/respond route: same cross-home structural defense,
     # exercised at the HTTP layer via TestClient rather than by calling a
     # tool handler directly ---
+    # main.py's verify_csrf dependency now rejects any POST whose form data
+    # doesn't carry a csrf_token matching the session's -- bake a known
+    # token into this hand-signed session cookie, then wrap http_client.post
+    # so every one of this suite's many POST calls below gets it merged in
+    # automatically, rather than editing each call site individually.
+    TEST_CSRF_TOKEN = "verify-wiring-test-csrf-token"
     signer = itsdangerous.TimestampSigner(str(settings.SECRET_KEY))
-    session_cookie = signer.sign(base64.b64encode(json.dumps({"home_id": home.id}).encode())).decode("utf-8")
+    session_cookie = signer.sign(
+        base64.b64encode(json.dumps({"home_id": home.id, "csrf_token": TEST_CSRF_TOKEN}).encode())
+    ).decode("utf-8")
     http_client = TestClient(fastapi_app)
     http_client.cookies.set("session", session_cookie)
+    _real_http_client_post = http_client.post
+
+    def _post_with_csrf(url, *, data=None, **kwargs):
+        data = dict(data or {})
+        data["csrf_token"] = TEST_CSRF_TOKEN
+        return _real_http_client_post(url, data=data, **kwargs)
+
+    http_client.post = _post_with_csrf
+
+    # --- /tick: CSRF rejection, and the atomic rate-limit/concurrency guard
+    # -- a fresh, isolated home so this doesn't disturb the shared `home`
+    # fixture's own tick counter, which the rest of this script depends on ---
+    csrf_test_home = Home(address="1 Csrf Test Ln", zip_code="60614", owner_name="Cici Esseef", email="cici@example.com")
+    db.add(csrf_test_home)
+    db.commit()
+    db.refresh(csrf_test_home)
+    csrf_test_cookie = signer.sign(
+        base64.b64encode(json.dumps({"home_id": csrf_test_home.id, "csrf_token": TEST_CSRF_TOKEN}).encode())
+    ).decode("utf-8")
+    csrf_test_client = TestClient(fastapi_app)
+    csrf_test_client.cookies.set("session", csrf_test_cookie)
+
+    no_csrf_response = csrf_test_client.post("/tick", data={}, follow_redirects=False)
+    check("/tick rejects a POST with no csrf_token", no_csrf_response.status_code == 403)
+
+    wrong_csrf_response = csrf_test_client.post("/tick", data={"csrf_token": "wrong-token"}, follow_redirects=False)
+    check("/tick rejects a POST with a mismatched csrf_token", wrong_csrf_response.status_code == 403)
+
+    first_tick_response = csrf_test_client.post("/tick", data={"csrf_token": TEST_CSRF_TOKEN}, follow_redirects=False)
+    db.refresh(csrf_test_home)
+    check(
+        "/tick with a valid, matching csrf_token advances the tick counter",
+        first_tick_response.status_code == 303 and csrf_test_home.current_tick == 1,
+    )
+
+    second_tick_response = csrf_test_client.post("/tick", data={"csrf_token": TEST_CSRF_TOKEN}, follow_redirects=False)
+    db.refresh(csrf_test_home)
+    check(
+        "a second /tick within MIN_TICK_INTERVAL_SECONDS is rate-limited and does not advance the tick counter",
+        second_tick_response.status_code == 303
+        and "wait" in second_tick_response.headers.get("location", "").lower()
+        and csrf_test_home.current_tick == 1,
+    )
+
     cross_home_respond_response = http_client.post(
         f"/nudge/{other_home_nudge.id}/respond", data={"response": "engaged"}, follow_redirects=False
     )

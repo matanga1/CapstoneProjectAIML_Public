@@ -3,12 +3,13 @@ import logging
 import os
 import secrets
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from sqlalchemy import text
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.agents import coverage_agent, equipment_agent, maintenance_agent, onboarding_agent, orchestrator
@@ -72,6 +73,39 @@ templates = Jinja2Templates(directory="app/templates")
 # feed just displays JSON as readable text in a <pre>, so use plain json.dumps
 # instead -- otherwise every apostrophe in an agent's message shows up as '.
 templates.env.filters["pretty_json"] = lambda value: json.dumps(value, indent=2, ensure_ascii=False)
+
+
+def _csrf_token(request: Request) -> str:
+    """Returns this session's CSRF token, minting one on first use. Exposed
+    to templates as a global (see below) so every state-changing form can
+    embed it as a hidden field; verify_csrf (a route dependency on every
+    POST route below) checks it against the session. The session cookie
+    alone (SameSite=Lax, the Starlette default) blocks the common
+    cross-site-POST case but isn't a substitute for an actual token -- Lax
+    still allows a cross-site top-level GET-triggered navigation through,
+    and this app accepts some state changes a stricter CSRF check should
+    still cover."""
+    token = request.session.get("csrf_token")
+    if not token:
+        token = secrets.token_hex(16)
+        request.session["csrf_token"] = token
+    return token
+
+
+templates.env.globals["csrf_token"] = _csrf_token
+
+
+async def verify_csrf(request: Request) -> None:
+    """A dependency on every state-changing POST route (added via each
+    route's `dependencies=[Depends(verify_csrf)]`, not as a function
+    parameter, so it never changes a route's own signature). Reads the
+    already-parsed form the same way FastAPI's own Form(...) parameters
+    do -- request.form() is cached on the Request instance, so this
+    doesn't re-read or interfere with the route's own form fields."""
+    form = await request.form()
+    expected = request.session.get("csrf_token")
+    if not expected or form.get("csrf_token") != expected:
+        raise HTTPException(status_code=403, detail="Invalid or missing CSRF token -- reload the page and try again.")
 
 
 def _humanize_entry(entry: AgentLogEntry) -> str | None:
@@ -282,7 +316,7 @@ def dashboard(request: Request):
         db.close()
 
 
-@app.post("/tick")
+@app.post("/tick", dependencies=[Depends(verify_csrf)])
 def run_tick(request: Request):
     home_id = request.session.get("home_id")
     if not home_id:
@@ -294,6 +328,28 @@ def run_tick(request: Request):
         if home is None:
             request.session.pop("home_id", None)
             return RedirectResponse("/onboarding", status_code=303)
+
+        # Atomic "only proceed if enough time has passed since the last
+        # tick" guard -- a single UPDATE...WHERE, not a read-then-write, so
+        # two concurrent /tick requests for the same home (a double-click,
+        # two tabs) can't both pass the check and both increment/run a
+        # tick; whichever commits first wins the row, the other's rowcount
+        # comes back 0. This is also the real cost-control lever: every
+        # tick makes four real, billed Claude API calls, and nothing else
+        # in this app limits how often that can be triggered.
+        now = datetime.utcnow()
+        cutoff = now - timedelta(seconds=settings.MIN_TICK_INTERVAL_SECONDS)
+        guard_result = db.execute(
+            text('UPDATE homes SET last_tick_at = :now WHERE id = :home_id AND (last_tick_at IS NULL OR last_tick_at <= :cutoff)'),
+            {"now": now, "home_id": home.id, "cutoff": cutoff},
+        )
+        db.commit()
+        if guard_result.rowcount == 0:
+            return RedirectResponse(
+                f"/?error=Please+wait+a+few+seconds+before+ticking+again+(min+interval:+{settings.MIN_TICK_INTERVAL_SECONDS}s)",
+                status_code=303,
+            )
+        db.refresh(home)
 
         home.current_tick += 1
         tick = home.current_tick
@@ -365,7 +421,7 @@ def run_tick(request: Request):
         db.close()
 
 
-@app.post("/reset")
+@app.post("/reset", dependencies=[Depends(verify_csrf)])
 def reset_demo(request: Request):
     """Replays the demo story from scratch: wipes everything a tick
     generates (flags, maintenance tasks, repair history, the agent log, the
@@ -403,7 +459,7 @@ def reset_demo(request: Request):
         db.close()
 
 
-@app.post("/equipment")
+@app.post("/equipment", dependencies=[Depends(verify_csrf)])
 async def add_equipment(
     request: Request,
     name: str = Form(...),
@@ -488,7 +544,7 @@ async def add_equipment(
         db.close()
 
 
-@app.post("/equipment/{equipment_id}")
+@app.post("/equipment/{equipment_id}", dependencies=[Depends(verify_csrf)])
 def edit_equipment(
     request: Request,
     equipment_id: int,
@@ -533,7 +589,7 @@ def edit_equipment(
         db.close()
 
 
-@app.post("/home/contact")
+@app.post("/home/contact", dependencies=[Depends(verify_csrf)])
 def update_contact(request: Request, owner_name: str = Form(...), email: str = Form(...)):
     home_id = request.session.get("home_id")
     if not home_id:
@@ -556,7 +612,7 @@ def update_contact(request: Request, owner_name: str = Form(...), email: str = F
         db.close()
 
 
-@app.post("/insurance/link")
+@app.post("/insurance/link", dependencies=[Depends(verify_csrf)])
 def link_insurance(request: Request, policy_number: str = Form(...)):
     home_id = request.session.get("home_id")
     if not home_id:
@@ -597,7 +653,7 @@ def link_insurance(request: Request, policy_number: str = Form(...)):
         db.close()
 
 
-@app.post("/home/renovation")
+@app.post("/home/renovation", dependencies=[Depends(verify_csrf)])
 def report_renovation(request: Request, description: str = Form(...), estimated_cost: str = Form("")):
     """Lets a homeowner self-report a renovation or major update (a
     finished basement, a pool, solar panels) that isn't tied to a single
@@ -642,7 +698,7 @@ def report_renovation(request: Request, description: str = Form(...), estimated_
         db.close()
 
 
-@app.post("/tax-appeal/start")
+@app.post("/tax-appeal/start", dependencies=[Depends(verify_csrf)])
 def start_tax_appeal(request: Request):
     home_id = request.session.get("home_id")
     if not home_id:
@@ -677,7 +733,7 @@ def start_tax_appeal(request: Request):
         db.close()
 
 
-@app.post("/flag/{flag_id}/address")
+@app.post("/flag/{flag_id}/address", dependencies=[Depends(verify_csrf)])
 async def address_flag(
     request: Request,
     flag_id: int,
@@ -781,7 +837,7 @@ async def address_flag(
         db.close()
 
 
-@app.post("/flag/{flag_id}/snooze")
+@app.post("/flag/{flag_id}/snooze", dependencies=[Depends(verify_csrf)])
 def snooze_flag(request: Request, flag_id: int, ticks: int = Form(3)):
     """Lets a homeowner suppress a Needs Attention item from resurfacing
     for a homeowner-chosen number of ticks, without resolving it -- for
@@ -825,7 +881,7 @@ def snooze_flag(request: Request, flag_id: int, ticks: int = Form(3)):
         db.close()
 
 
-@app.post("/nudge/{nudge_log_id}/respond")
+@app.post("/nudge/{nudge_log_id}/respond", dependencies=[Depends(verify_csrf)])
 def respond_to_nudge(request: Request, nudge_log_id: int, response: str = Form(...)):
     """Captures whether the homeowner engaged with or dismissed a dispatched
     nudge -- the market-response signal the Coverage agent A/B (gap vs.
@@ -906,7 +962,7 @@ def onboarding_start(request: Request):
         db.close()
 
 
-@app.post("/onboarding/message")
+@app.post("/onboarding/message", dependencies=[Depends(verify_csrf)])
 def onboarding_message(request: Request, message: str = Form(...)):
     token = request.session.get("onboarding_token")
     if not token:

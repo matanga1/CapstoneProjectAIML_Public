@@ -24,6 +24,7 @@
     </div>
 
     <form action="/onboarding/message" method="post" class="chat-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
       <input type="text" name="message" placeholder="Type your reply..." autofocus required autocomplete="off">
       <button type="submit" class="btn btn-primary">Send</button>
     </form>
