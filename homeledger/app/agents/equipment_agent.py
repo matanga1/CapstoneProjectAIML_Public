@@ -66,6 +66,20 @@ underlying check actually failed; say the check was incomplete instead. But an i
 itself, with no other risk factor already present, is not a reason to raise a flag either -- note it
 in your summary and let it retry next tick, the same principle as a pure data gap above.
 
+get_leak_sensor_reading and get_electrical_risk_reading are mocked IoT sensor feeds (no device is
+actually connected yet, but they follow a real product's field names and thresholds -- a
+Roost/Lyric-style water leak/freeze sensor, and a Ting-style electrical arc-fault/fire-risk sensor).
+Call both routinely each tick, the same as check_recalls -- this is continuous monitoring, not a
+homeowner's self-report, so it outranks a "reported" note on the same subject. water_detected=true,
+or an electrical status of "elevated_risk", is a strong signal worth a flag in its own right -- don't
+wait for a homeowner to also notice and report it. A low battery_pct, a freeze_risk alone with no
+water detected, or a status of "monitoring" (not yet "elevated_risk") is not itself worth a flag --
+note it if relevant context for something else you're already flagging, and let it keep being
+monitored. Neither sensor reading is tied to one specific piece of equipment on file, so when you
+raise a flag from one, you may omit equipment_id if no single piece of equipment on file is clearly
+the subject (e.g. a leak sensor with no specific pipe/appliance identified) -- use it when there
+plainly is one (e.g. the electrical sensor and there's a specific appliance already suspect).
+
 When you are done, reply with a short plain-text summary of your assessment and any actions you took."""
 
 
@@ -172,8 +186,14 @@ def build_tools(home, tick: int) -> list[Tool]:
     def decode_manufacture_date_handler(db, home_id, manufacturer: str, serial: str) -> dict:
         return serial_date_rules.decode_manufacture_date(manufacturer, serial)
 
+    def get_leak_sensor_reading_handler(db, home_id) -> dict:
+        return mock_tools.get_leak_sensor_reading(home.zip_code)
+
+    def get_electrical_risk_reading_handler(db, home_id) -> dict:
+        return mock_tools.get_electrical_risk_reading(home.zip_code)
+
     def raise_flag_handler(
-        db, home_id, equipment_id: int, severity: str, title: str, description: str
+        db, home_id, severity: str, title: str, description: str, equipment_id: int | None = None
     ) -> dict:
         flag = LedgerFlag(
             home_id=home_id,
@@ -347,8 +367,33 @@ def build_tools(home, tick: int) -> list[Tool]:
             handler=decode_manufacture_date_handler,
         ),
         Tool(
+            name="get_leak_sensor_reading",
+            description=(
+                "Get a mocked reading from a water leak/freeze sensor (Roost/Lyric-style: "
+                "water_detected, temp_f, freeze_risk, battery_pct). Continuous monitoring, not a "
+                "homeowner's self-report -- call this routinely, same as check_recalls."
+            ),
+            input_schema={"type": "object", "properties": {}},
+            handler=get_leak_sensor_reading_handler,
+        ),
+        Tool(
+            name="get_electrical_risk_reading",
+            description=(
+                "Get a mocked reading from an electrical arc-fault/fire-risk sensor (Ting-style: "
+                "risk_score, scintillation_events_7d, status, recommended_action). Continuous "
+                "monitoring, not a homeowner's self-report -- call this routinely, same as "
+                "check_recalls."
+            ),
+            input_schema={"type": "object", "properties": {}},
+            handler=get_electrical_risk_reading_handler,
+        ),
+        Tool(
             name="raise_flag",
-            description="Raise a ledger flag when an equipment's risk assessment crosses a threshold worth surfacing.",
+            description=(
+                "Raise a ledger flag when an equipment's risk assessment crosses a threshold worth "
+                "surfacing. equipment_id is optional -- omit it for a home-level signal (e.g. an IoT "
+                "sensor reading) that isn't clearly about one specific piece of equipment on file."
+            ),
             input_schema={
                 "type": "object",
                 "properties": {
@@ -357,7 +402,7 @@ def build_tools(home, tick: int) -> list[Tool]:
                     "title": {"type": "string"},
                     "description": {"type": "string"},
                 },
-                "required": ["equipment_id", "severity", "title", "description"],
+                "required": ["severity", "title", "description"],
             },
             handler=raise_flag_handler,
         ),

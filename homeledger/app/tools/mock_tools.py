@@ -12,6 +12,7 @@ agents that call them.
 """
 
 import random
+from datetime import datetime
 
 # Every category app/data/repair_cost_estimates.py has a real Angi 2026
 # entry for gets its own tuned range here too, rather than falling back to
@@ -303,6 +304,66 @@ def get_property_tax_assessment(zip_code: str, market_value_estimate: float) -> 
 
 
 LEAD_MARKETPLACES = ["Pro Contractor Network", "Local Home Marketplace"]
+
+
+def get_leak_sensor_reading(zip_code: str) -> dict:
+    """MOCKED: leak_sensor_api.get_reading -- no live API call.
+
+    Stands in for a free insurer-partnered water leak/freeze sensor kit
+    (e.g. Hippo's Roost sensor, State Farm's own kit, Resideo/Honeywell
+    Lyric's documented API shape -- presence/temp/humidity/alarm fields --
+    is the one real reference with a public payload format, used here as
+    the shape to mimic). This is continuous monitoring, not a homeowner's
+    self-report, so a water_detected=true reading is a stronger signal
+    than a "reported" equipment note -- no device is actually connected
+    yet, but the field names and thresholds mirror a real one closely
+    enough to swap in a real API client later without touching the agent.
+    """
+    water_detected = random.random() < 0.05
+    temp_f = round(random.uniform(30, 75), 1)
+    return {
+        "device_id": f"LEAK-{zip_code}",
+        "battery_pct": random.randint(5, 100),
+        "water_detected": water_detected,
+        "temp_f": temp_f,
+        "freeze_risk": temp_f < 40,
+        "last_reported_at": datetime.utcnow().isoformat(),
+        "source": "MOCKED leak/freeze sensor (Roost/Lyric-style)",
+    }
+
+
+def get_electrical_risk_reading(zip_code: str) -> dict:
+    """MOCKED: electrical_risk_api.get_reading -- no live API call.
+
+    Stands in for a free insurer-partnered electrical arc-fault/fire-risk
+    sensor kit (e.g. State Farm's Ting, built by Whisker Labs) -- a plug-in
+    device that continuously senses micro-arc "scintillation" events and
+    uploads them for cloud-side ML scoring. This is a genuinely new kind
+    of equipment-health signal (live electrical-system risk), not a
+    failure-mode/age-based guess like lookup_equipment_spec. risk_score is
+    skewed low (most ticks, most homes, nothing is wrong), matching Ting's
+    own published behavior of rarely escalating to a human-reviewed,
+    electrician-dispatch-worthy event.
+    """
+    risk_score = round(random.triangular(0.0, 1.0, 0.1), 3)
+    scintillation_events_7d = int(risk_score * random.randint(50, 300))
+    if risk_score >= 0.7:
+        status = "elevated_risk"
+        recommended_action = "Electrician inspection recommended"
+    elif risk_score >= 0.3:
+        status = "monitoring"
+        recommended_action = None
+    else:
+        status = "normal"
+        recommended_action = None
+    return {
+        "device_id": f"TING-{zip_code}",
+        "risk_score": risk_score,
+        "scintillation_events_7d": scintillation_events_7d,
+        "status": status,
+        "recommended_action": recommended_action,
+        "source": "MOCKED arc-fault/electrical-fire-risk sensor (Ting-style)",
+    }
 
 
 def submit_replacement_lead(equipment_category: str, zip_code: str) -> dict:

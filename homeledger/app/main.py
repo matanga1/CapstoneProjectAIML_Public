@@ -130,6 +130,10 @@ def _humanize_entry(entry: AgentLogEntry) -> str | None:
         ticks = c.get("ticks")
         ticks_txt = f" for {ticks} tick(s)" if ticks else ""
         return f"You snoozed '{title}'{ticks_txt}."
+    if t == "renovation_reported":
+        cost = c.get("estimated_cost")
+        cost_txt = f" (est. ${cost:,.0f})" if cost else ""
+        return f"You reported a renovation: \"{c.get('description')}\"{cost_txt}."
     return None
 
 
@@ -533,6 +537,51 @@ def link_insurance(request: Request, policy_number: str = Form(...)):
             premium_annual=details["premium_annual"],
         )
         db.add(policy)
+        db.commit()
+        return RedirectResponse("/", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/home/renovation")
+def report_renovation(request: Request, description: str = Form(...), estimated_cost: str = Form("")):
+    """Lets a homeowner self-report a renovation or major update (a
+    finished basement, a pool, solar panels) that isn't tied to a single
+    piece of equipment the way a repair or symptom report is. Self-
+    reported, same as everything else a homeowner types in directly --
+    the Coverage agent weighs it with the same "reported, not verified"
+    discipline it already applies elsewhere, not as proof a gap exists."""
+    home_id = request.session.get("home_id")
+    if not home_id:
+        return RedirectResponse("/onboarding", status_code=303)
+
+    description = description.strip()
+    if not description:
+        return RedirectResponse("/?error=Describe+the+renovation+or+update", status_code=303)
+
+    db = SessionLocal()
+    try:
+        home = db.get(Home, home_id)
+        if home is None:
+            request.session.pop("home_id", None)
+            return RedirectResponse("/onboarding", status_code=303)
+
+        cost = None
+        if estimated_cost.strip():
+            try:
+                cost = float(estimated_cost.replace(",", "").replace("$", ""))
+            except ValueError:
+                cost = None
+
+        db.add(
+            AgentLogEntry(
+                home_id=home_id,
+                agent_name="homeowner",
+                tick=home.current_tick,
+                entry_type="renovation_reported",
+                content={"description": description, "estimated_cost": cost},
+            )
+        )
         db.commit()
         return RedirectResponse("/", status_code=303)
     finally:

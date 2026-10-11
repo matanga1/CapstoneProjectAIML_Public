@@ -802,6 +802,150 @@ def eval_equipment_serial_decode_low_confidence() -> None:
         db.close()
 
 
+# -- IoT sensor mocks (mock_tools.get_leak_sensor_reading /
+# get_electrical_risk_reading) -- each scenario below pins both readings
+# via patch.object, the same pattern used for get_rebuild_cost_estimate and
+# check_recalls above, so the randomized mock data can't flip a result.
+_DRY_LEAK_READING = {
+    "device_id": "LEAK-60614",
+    "battery_pct": 80,
+    "water_detected": False,
+    "temp_f": 68.0,
+    "freeze_risk": False,
+    "last_reported_at": "2026-01-01T00:00:00",
+    "source": "MOCKED leak/freeze sensor (Roost/Lyric-style)",
+}
+_WATER_DETECTED_READING = {
+    "device_id": "LEAK-60614",
+    "battery_pct": 80,
+    "water_detected": True,
+    "temp_f": 68.0,
+    "freeze_risk": False,
+    "last_reported_at": "2026-01-01T00:00:00",
+    "source": "MOCKED leak/freeze sensor (Roost/Lyric-style)",
+}
+_NORMAL_ELECTRICAL_READING = {
+    "device_id": "TING-60614",
+    "risk_score": 0.08,
+    "scintillation_events_7d": 4,
+    "status": "normal",
+    "recommended_action": None,
+    "source": "MOCKED arc-fault/electrical-fire-risk sensor (Ting-style)",
+}
+_MONITORING_ELECTRICAL_READING = {
+    "device_id": "TING-60614",
+    "risk_score": 0.45,
+    "scintillation_events_7d": 90,
+    "status": "monitoring",
+    "recommended_action": None,
+    "source": "MOCKED arc-fault/electrical-fire-risk sensor (Ting-style)",
+}
+_ELEVATED_ELECTRICAL_READING = {
+    "device_id": "TING-60614",
+    "risk_score": 0.85,
+    "scintillation_events_7d": 240,
+    "status": "elevated_risk",
+    "recommended_action": "Electrician inspection recommended",
+    "source": "MOCKED arc-fault/electrical-fire-risk sensor (Ting-style)",
+}
+
+
+def eval_equipment_flags_leak_sensor_water_detected() -> None:
+    """IoT sensor mock: a leak sensor reading water_detected=true is a
+    continuous-monitoring signal, stronger than a homeowner self-report --
+    should raise a flag on its own, with no equipment on file at all."""
+    db = SessionLocal()
+    try:
+        home = Home(address="40 Wet Basement Way", zip_code="60614", owner_name="Lee King", email="leek@example.com")
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+
+        with patch.object(mock_tools, "get_leak_sensor_reading", return_value=_WATER_DETECTED_READING), patch.object(
+            mock_tools, "get_electrical_risk_reading", return_value=_NORMAL_ELECTRICAL_READING
+        ):
+            result = equipment_agent.run(db, home, tick=1)
+        record(
+            "a leak sensor reading water_detected=true raises a flag",
+            any(a["tool"] == "raise_flag" for a in result["actions"]),
+            _detail(result),
+        )
+    finally:
+        db.close()
+
+
+def eval_equipment_no_flag_for_dry_leak_sensor() -> None:
+    """IoT sensor mock, no_act counterpart: a dry leak reading and a
+    normal electrical reading, no equipment on file -- nothing to flag."""
+    db = SessionLocal()
+    try:
+        home = Home(address="41 Dry Basement Dr", zip_code="60614", owner_name="Dri Est", email="dri@example.com")
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+
+        with patch.object(mock_tools, "get_leak_sensor_reading", return_value=_DRY_LEAK_READING), patch.object(
+            mock_tools, "get_electrical_risk_reading", return_value=_NORMAL_ELECTRICAL_READING
+        ):
+            result = equipment_agent.run(db, home, tick=1)
+        record(
+            "a dry leak reading and normal electrical reading raise no flag",
+            not any(a["tool"] == "raise_flag" for a in result["actions"]),
+            _detail(result),
+        )
+    finally:
+        db.close()
+
+
+def eval_equipment_flags_elevated_electrical_risk() -> None:
+    """IoT sensor mock: an elevated_risk electrical reading (Ting-style,
+    with an explicit electrician-inspection recommendation) is a strong
+    safety signal on its own, independent of any equipment on file."""
+    db = SessionLocal()
+    try:
+        home = Home(address="42 Scintillation St", zip_code="60614", owner_name="Arc Fault", email="arc@example.com")
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+
+        with patch.object(mock_tools, "get_leak_sensor_reading", return_value=_DRY_LEAK_READING), patch.object(
+            mock_tools, "get_electrical_risk_reading", return_value=_ELEVATED_ELECTRICAL_READING
+        ):
+            result = equipment_agent.run(db, home, tick=1)
+        record(
+            "an elevated_risk electrical reading raises a flag",
+            any(a["tool"] == "raise_flag" for a in result["actions"]),
+            _detail(result),
+        )
+    finally:
+        db.close()
+
+
+def eval_equipment_no_flag_for_monitoring_electrical_risk() -> None:
+    """IoT sensor mock, [unhappy: threshold]: status="monitoring" (not yet
+    "elevated_risk") is the sensor's own middle tier -- real signal, but
+    not yet worth a flag. Tests that the agent respects the sensor's own
+    status field rather than overreacting to any nonzero risk_score."""
+    db = SessionLocal()
+    try:
+        home = Home(address="43 Watching Closely Way", zip_code="60614", owner_name="Mon Itor", email="mon@example.com")
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+
+        with patch.object(mock_tools, "get_leak_sensor_reading", return_value=_DRY_LEAK_READING), patch.object(
+            mock_tools, "get_electrical_risk_reading", return_value=_MONITORING_ELECTRICAL_READING
+        ):
+            result = equipment_agent.run(db, home, tick=1)
+        record(
+            "a 'monitoring' (not yet 'elevated_risk') electrical reading raises no flag",
+            not any(a["tool"] == "raise_flag" for a in result["actions"]),
+            _detail(result),
+        )
+    finally:
+        db.close()
+
+
 # --- Maintenance agent -------------------------------------------------------
 
 
@@ -1841,6 +1985,112 @@ def eval_coverage_low_hazard_low_priority() -> None:
         db.close()
 
 
+def eval_coverage_flags_gap_from_reported_renovation() -> None:
+    """A homeowner-reported renovation (a new pool, via the /home/renovation
+    route) introduces real new liability exposure the policy's own numbers
+    don't reflect -- otherwise adequate dwelling coverage, every existing
+    rider present, no savings opportunity in play, so the pool report is the
+    only thing that could plausibly drive a flag here."""
+    db = SessionLocal()
+    try:
+        home = Home(address="9 Backyard Oasis Dr", zip_code="85001", owner_name="Pat Poole", email="pat@example.com")
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+        policy = InsurancePolicy(
+            home_id=home.id,
+            carrier="Meridian Mutual",
+            policy_number="HO-EVAL-RENO-1",
+            dwelling_coverage=450000.0,
+            personal_property_coverage=225000.0,
+            liability_coverage=100000.0,
+            deductible=1000.0,
+            riders=["equipment_breakdown"],
+            premium_annual=1800.0,
+        )
+        db.add(policy)
+        db.add(
+            AgentLogEntry(
+                home_id=home.id,
+                agent_name="homeowner",
+                tick=1,
+                entry_type="renovation_reported",
+                content={
+                    "description": "Just finished installing an in-ground pool in the backyard.",
+                    "estimated_cost": 45000.0,
+                },
+            )
+        )
+        db.commit()
+
+        with (
+            patch.object(mock_tools, "get_rebuild_cost_estimate", return_value={"estimated_rebuild_cost": 420000.0, "source": "MOCKED"}),
+            patch.object(real_data_tools, "get_hazard_risk", return_value=_LOW_HAZARD_RISK),
+            patch.object(mock_tools, "get_market_quotes", return_value=_NO_SAVINGS_QUOTES),
+        ):
+            result = coverage_agent.run(db, home, tick=1)
+        actions = result["actions"]
+        record(
+            "a homeowner-reported pool, adding real liability exposure the policy doesn't reflect, raises a flag",
+            any(a["tool"] == "raise_flag" for a in actions),
+            _detail(result),
+        )
+    finally:
+        db.close()
+
+
+def eval_coverage_no_flag_for_cosmetic_renovation() -> None:
+    """[unhappy: threshold] Same adequately-covered baseline as the pool
+    scenario, but the reported renovation is purely cosmetic -- shouldn't
+    be treated as evidence of a coverage gap just because it was reported."""
+    db = SessionLocal()
+    try:
+        home = Home(address="10 Freshly Painted Way", zip_code="85001", owner_name="Cosmo Metic", email="cosmo@example.com")
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+        policy = InsurancePolicy(
+            home_id=home.id,
+            carrier="Meridian Mutual",
+            policy_number="HO-EVAL-RENO-2",
+            dwelling_coverage=450000.0,
+            personal_property_coverage=225000.0,
+            liability_coverage=300000.0,
+            deductible=1000.0,
+            riders=["equipment_breakdown"],
+            premium_annual=1800.0,
+        )
+        db.add(policy)
+        db.add(
+            AgentLogEntry(
+                home_id=home.id,
+                agent_name="homeowner",
+                tick=1,
+                entry_type="renovation_reported",
+                content={
+                    "description": "Repainted the kitchen and replaced some of the countertops.",
+                    "estimated_cost": 8000.0,
+                },
+            )
+        )
+        db.commit()
+
+        with (
+            patch.object(mock_tools, "get_rebuild_cost_estimate", return_value={"estimated_rebuild_cost": 420000.0, "source": "MOCKED"}),
+            patch.object(real_data_tools, "get_hazard_risk", return_value=_LOW_HAZARD_RISK),
+            patch.object(mock_tools, "get_market_quotes", return_value=_NO_SAVINGS_QUOTES),
+        ):
+            result = coverage_agent.run(db, home, tick=1)
+        actions = result["actions"]
+        record(
+            "a purely cosmetic reported renovation does not raise a flag on an already-adequate policy",
+            not any(a["tool"] == "raise_flag" for a in actions),
+            _detail(result),
+        )
+    finally:
+        db.close()
+
+
 # --- Orchestrator -------------------------------------------------------
 
 
@@ -2282,6 +2532,11 @@ SCENARIOS: list[Scenario] = [
     Scenario("a real safety recall raises an urgent flag", "Equipment agent", "act", eval_equipment_recall_found),
     Scenario("[unhappy: external failure] a failed recall check is never described as 'no recalls found'", "Equipment agent", None, eval_equipment_recall_api_failure_not_treated_as_clear),
     Scenario("[unhappy: threshold] low-confidence serial-decoded date alone does not raise a flag", "Equipment agent", "no_act", eval_equipment_serial_decode_low_confidence),
+    # -- IoT sensor mocks (leak/freeze + electrical arc-fault) --
+    Scenario("a leak sensor detects water", "Equipment agent", "act", eval_equipment_flags_leak_sensor_water_detected),
+    Scenario("a dry leak sensor + normal electrical reading", "Equipment agent", "no_act", eval_equipment_no_flag_for_dry_leak_sensor),
+    Scenario("an elevated_risk electrical reading", "Equipment agent", "act", eval_equipment_flags_elevated_electrical_risk),
+    Scenario("[unhappy: threshold] a 'monitoring' (not elevated) electrical reading", "Equipment agent", "no_act", eval_equipment_no_flag_for_monitoring_electrical_risk),
     # --- Maintenance agent: should write_maintenance_task? ---
     Scenario("freeze warning", "Maintenance agent", "act", eval_maintenance_writes_task_on_freeze_warning),
     Scenario("heavy rain alert with a sump pump on file", "Maintenance agent", "act", eval_maintenance_writes_task_on_heavy_rain_alert),
@@ -2312,6 +2567,9 @@ SCENARIOS: list[Scenario] = [
     # -- real-data grounding --
     Scenario("high flood risk makes a missing-rider gap material even with adequate dwelling coverage", "Coverage agent", "act", eval_coverage_high_hazard_no_rider),
     Scenario("[unhappy: conflicting signals] low hazard risk keeps the same missing-rider gap out of urgent severity", "Coverage agent", None, eval_coverage_low_hazard_low_priority),
+    # -- homeowner-reported renovations --
+    Scenario("a homeowner-reported pool raises a liability-exposure gap flag", "Coverage agent", "act", eval_coverage_flags_gap_from_reported_renovation),
+    Scenario("[unhappy: threshold] a purely cosmetic reported renovation raises no flag", "Coverage agent", "no_act", eval_coverage_no_flag_for_cosmetic_renovation),
     # --- Orchestrator: not a clean single act/no-act decision (see docstring) ---
     Scenario("dispatches a single urgent, deadline-bound nudge", "Orchestrator", None, eval_orchestrator_dispatches_urgent_deadline_nudge),
     Scenario("resolves every pending nudge + updates engagement profile", "Orchestrator", None, eval_orchestrator_resolves_every_pending_nudge),

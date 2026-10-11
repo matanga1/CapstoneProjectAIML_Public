@@ -48,7 +48,7 @@ from app.models import (  # noqa: E402
     OnboardingSession,
     RepairRecord,
 )
-from app.data import claims_stats, component_lifespans, rebuild_cost_reference, repair_cost_estimates, serial_date_rules, zip_fips_crosswalk  # noqa: E402
+from app.data import census_regions, claims_stats, component_lifespans, premium_reference, rebuild_cost_reference, repair_cost_estimates, serial_date_rules, zip_fips_crosswalk  # noqa: E402
 from app.seed import escalate_stale_flags, inject_tick_world_event, seed  # noqa: E402
 from app.tools import mock_tools, real_data_tools, vision_tools  # noqa: E402
 
@@ -505,6 +505,35 @@ def main():
         and own_response_entry is not None
         and own_response_entry.content["nudge_log_id"] == c_nudge_id
         and own_response_entry.content["flag_type"] == coverage_flag.flag_type,
+    )
+
+    # --- /home/renovation route: a homeowner-reported renovation lands as
+    # its own AgentLogEntry and the Coverage agent's perception surfaces it ---
+    renovation_response = http_client.post(
+        "/home/renovation",
+        data={"description": "Finished the basement and added a bathroom.", "estimated_cost": "35000"},
+        follow_redirects=False,
+    )
+    renovation_entry = (
+        db.query(AgentLogEntry)
+        .filter_by(home_id=home.id, entry_type="renovation_reported")
+        .order_by(AgentLogEntry.created_at.desc())
+        .first()
+    )
+    check(
+        "the /home/renovation route records a renovation_reported entry with the submitted description and cost",
+        renovation_response.status_code == 303
+        and renovation_entry is not None
+        and renovation_entry.content["description"] == "Finished the basement and added a bathroom."
+        and renovation_entry.content["estimated_cost"] == 35000.0,
+    )
+    coverage_perception_with_renovation = coverage_agent.build_perception(db, home, tick)
+    check(
+        "the Coverage agent's perception surfaces the just-reported renovation",
+        any(
+            r["description"] == "Finished the basement and added a bathroom."
+            for r in coverage_perception_with_renovation["recent_renovations"]
+        ),
     )
 
     dispatch_result = execute_tool(
@@ -1003,20 +1032,48 @@ def main():
     # --- real-data grounding: each new tool is registered on the correct agent ---
     equipment_tool_names = {t.name for t in equipment_agent.build_tools(home, tick)}
     check(
-        "check_recalls, lookup_energy_star_spec, lookup_lifespan, decode_manufacture_date, lookup_repair_cost_estimate are all registered on the Equipment agent",
+        "check_recalls, lookup_energy_star_spec, lookup_lifespan, decode_manufacture_date, lookup_repair_cost_estimate, "
+        "get_leak_sensor_reading, get_electrical_risk_reading are all registered on the Equipment agent",
         {
             "check_recalls",
             "lookup_energy_star_spec",
             "lookup_lifespan",
             "decode_manufacture_date",
             "lookup_repair_cost_estimate",
+            "get_leak_sensor_reading",
+            "get_electrical_risk_reading",
         }
         <= equipment_tool_names,
     )
+    equipment_tools_now = {t.name: t for t in equipment_agent.build_tools(home, tick)}
+    leak_reading = execute_tool(equipment_tools_now["get_leak_sensor_reading"], db, home.id, {})
+    check(
+        "get_leak_sensor_reading returns a mocked reading with the expected shape",
+        {"device_id", "battery_pct", "water_detected", "temp_f", "freeze_risk", "last_reported_at", "source"} <= leak_reading.keys(),
+    )
+    electrical_reading = execute_tool(equipment_tools_now["get_electrical_risk_reading"], db, home.id, {})
+    check(
+        "get_electrical_risk_reading returns a mocked reading with the expected shape",
+        {"device_id", "risk_score", "scintillation_events_7d", "status", "recommended_action", "source"} <= electrical_reading.keys()
+        and 0.0 <= electrical_reading["risk_score"] <= 1.0,
+    )
+    flag_without_equipment = execute_tool(
+        equipment_tools_now["raise_flag"],
+        db,
+        home.id,
+        {"severity": "warning", "title": "Leak sensor reports water detected", "description": "Mocked leak sensor reading."},
+    )
+    raised_flag_no_equipment = db.get(LedgerFlag, flag_without_equipment["flag_id"])
+    check(
+        "raise_flag accepts an omitted equipment_id for a home-level IoT sensor signal",
+        raised_flag_no_equipment is not None and raised_flag_no_equipment.equipment_id is None,
+    )
     coverage_tool_names = {t.name for t in coverage_agent.build_tools(home, tick)}
     check(
-        "get_hazard_risk, lookup_claim_stats, and lookup_rebuild_cost_reference are registered on the Coverage agent",
-        {"get_hazard_risk", "lookup_claim_stats", "lookup_rebuild_cost_reference"} <= coverage_tool_names,
+        "get_hazard_risk, lookup_claim_stats, lookup_rebuild_cost_reference, and lookup_premium_reference "
+        "are registered on the Coverage agent",
+        {"get_hazard_risk", "lookup_claim_stats", "lookup_rebuild_cost_reference", "lookup_premium_reference"}
+        <= coverage_tool_names,
     )
     maintenance_tool_names = {t.name for t in maintenance_agent.build_tools(home, tick)}
     check("get_recent_storm_events is registered on the Maintenance agent", "get_recent_storm_events" in maintenance_tool_names)
@@ -1072,6 +1129,34 @@ def main():
                 "NAHB 2026 Cost of Construction Survey (national average for a ~2,657 sqft finished home, "
                 "excludes land) / HomeAdvisor 2026 cost-to-build range"
             ),
+        },
+    )
+    check(
+        "lookup_rebuild_cost_reference(region=...) echoes the region and adds a variance note, "
+        "without changing the verified national figures",
+        (lambda r: r["typical_low_usd"] == 138937 and r["region"] == "Midwest" and "Midwest" in r["region_note"])(
+            rebuild_cost_reference.lookup_rebuild_cost_reference(region="Midwest")
+        ),
+    )
+    check(
+        "lookup_rebuild_cost_reference() omits region/region_note when no region is given",
+        "region" not in rebuild_cost_reference.lookup_rebuild_cost_reference(),
+    )
+    check(
+        "region_for_county_fips resolves a known county FIPS (Sangamon County, IL) to the exact Census region",
+        census_regions.region_for_county_fips("17167") == "Midwest",
+    )
+    check(
+        "region_for_county_fips returns None for an unknown or missing county FIPS",
+        census_regions.region_for_county_fips("00000") is None and census_regions.region_for_county_fips(None) is None,
+    )
+    check(
+        "lookup_premium_reference returns the exact Insurance.com 2026 national average",
+        premium_reference.lookup_premium_reference()
+        == {
+            "average_annual_usd": 2872,
+            "dwelling_coverage_basis_usd": 300000,
+            "source": "Insurance.com 2026 homeowners insurance report (national average, $300k dwelling coverage basis)",
         },
     )
     check(

@@ -325,6 +325,19 @@
         </div>
         {% endif %}
 
+        <div class="card">
+          <div class="card-header"><h3>Report a Renovation or Major Update</h3></div>
+          <form action="/home/renovation" method="post" class="quick-form">
+            <input type="text" name="description" placeholder="e.g. Finished the basement, added a pool" required>
+            <input type="text" name="estimated_cost" placeholder="Estimated cost (optional)">
+            <button type="submit" class="btn btn-secondary">Report</button>
+          </form>
+          <p class="text-muted small mt-2">
+            Self-reported, same as anything else you type in directly -- the Coverage agent weighs it
+            as a reason to take a closer look, not as proof your coverage needs to change.
+          </p>
+        </div>
+
         <h2>Ledger Flags</h2>
         {% if flags %}
         <table>

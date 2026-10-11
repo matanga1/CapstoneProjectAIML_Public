@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.agents.base import Tool, run_agent_loop
 from app.config import settings
-from app.data import claims_stats, rebuild_cost_reference, zip_fips_crosswalk
+from app.data import census_regions, claims_stats, premium_reference, rebuild_cost_reference, zip_fips_crosswalk
 from app.models import AgentLogEntry, EngagementProfile, Equipment, FlagStatus, FlagSeverity, FlagType, InsurancePolicy, LedgerFlag
 from app.tools import mock_tools, real_data_tools
 
@@ -20,6 +20,17 @@ You are given the home's current policy (dwelling coverage, personal property co
 coverage, deductible, riders, premium) and its equipment list, including any open flags the Equipment
 agent has already raised. You may also be given the home's current engagement profile -- what the
 orchestrator has learned about how often and how urgently this homeowner tolerates being contacted.
+
+You may also be given recent_renovations: major updates the homeowner typed in directly (a finished
+basement, a pool, solar panels, an addition) rather than something tied to a single piece of
+equipment. Treat these the same way you already treat any self-reported claim -- reported, not
+verified, so a reason to look closer rather than something to act on by itself. A renovation that
+plausibly raises the home's value or introduces new exposure (more square footage, a pool's liability
+exposure, solar panels needing their own rider) is worth weighing into dwelling-coverage adequacy or
+rider completeness; a cosmetic one (new paint, new countertops) generally isn't. The same
+duplicate-avoidance and materiality rules apply -- don't raise a new flag for a renovation an
+already-open flag already covers, and don't raise one for a renovation that doesn't plausibly change
+the coverage picture.
 
 Use your tools to: check a rebuild-cost estimate for the home's location when dwelling coverage
 adequacy matters, raise a ledger flag when you find a real gap (e.g. dwelling coverage that looks
@@ -84,7 +95,16 @@ for what a home costs to rebuild, to sanity-check get_rebuild_cost_estimate's mo
 real-world prior before treating it as reasonable -- the same discipline lookup_claim_stats already
 gives you for peril severity. It's a single national figure, not adjusted for this home's size or
 region, so a mocked estimate outside it isn't necessarily wrong, just worth a second look rather than
-taken at face value.
+taken at face value. When this home's Census region can be resolved, the tool also returns it with a
+regional-variance note -- construction costs vary roughly 2-3x by region, so weigh that qualitatively
+(a home in a high-cost region sitting at the low end of the national range deserves more scrutiny than
+the same number in a low-cost region) rather than treating the national range as evenly applicable
+everywhere.
+
+lookup_premium_reference gives you a real (Insurance.com 2026) national average annual premium on a
+$300k dwelling-coverage basis -- use it the same way: to judge whether the current policy's own
+premium_annual, or a mocked get_market_quotes figure, is in a plausible range before reasoning about
+savings, not to override the materiality and coverage-parity rules above.
 
 When you are done, reply with a short plain-text summary of your assessment and any actions you took."""
 
@@ -141,6 +161,20 @@ def build_perception(db: Session, home, tick: int) -> dict:
         else None
     )
 
+    # Homeowner-reported renovations/major updates -- see the /home/renovation
+    # route. Not tied to a single piece of equipment the way a repair or
+    # symptom is, so it isn't equipment.notes; recent ones only (not the
+    # entire history) matches how repair_history/open_flags are already
+    # scoped to what's currently relevant, not a permanent audit log.
+    recent_renovations = [
+        {"tick": e.tick, "description": (e.content or {}).get("description"), "estimated_cost": (e.content or {}).get("estimated_cost")}
+        for e in db.query(AgentLogEntry)
+        .filter_by(home_id=home.id, entry_type="renovation_reported")
+        .order_by(AgentLogEntry.created_at.desc())
+        .limit(5)
+        .all()
+    ]
+
     return {
         "tick": tick,
         "home": {"id": home.id, "address": home.address, "zip_code": home.zip_code},
@@ -148,6 +182,7 @@ def build_perception(db: Session, home, tick: int) -> dict:
         "equipment": [_serialize_equipment(e) for e in equipment_list],
         "equipment_agent_open_flags": open_flags,
         "coverage_agent_own_open_flags": own_open_flags,
+        "recent_renovations": recent_renovations,
         "engagement_profile": engagement_profile,
         "coverage_mode": home.coverage_mode or settings.COVERAGE_MODE_DEFAULT,
     }
@@ -158,7 +193,12 @@ def build_tools(home, tick: int) -> list[Tool]:
         return mock_tools.get_rebuild_cost_estimate(home.zip_code)
 
     def lookup_rebuild_cost_reference_handler(db, home_id) -> dict:
-        return rebuild_cost_reference.lookup_rebuild_cost_reference()
+        county_fips = home.county_fips or zip_fips_crosswalk.zip_to_fips(home.zip_code)
+        region = census_regions.region_for_county_fips(county_fips)
+        return rebuild_cost_reference.lookup_rebuild_cost_reference(region)
+
+    def lookup_premium_reference_handler(db, home_id) -> dict:
+        return premium_reference.lookup_premium_reference()
 
     def get_hazard_risk_handler(db, home_id) -> dict:
         county_fips = home.county_fips or zip_fips_crosswalk.zip_to_fips(home.zip_code)
@@ -260,10 +300,22 @@ def build_tools(home, tick: int) -> list[Tool]:
                 "Look up a real (NAHB 2026 / HomeAdvisor 2026) national typical range for what a "
                 "home costs to rebuild, to sanity-check a mocked get_rebuild_cost_estimate result "
                 "against a real-world prior -- a figure well outside this range is worth a second "
-                "look, not necessarily wrong."
+                "look, not necessarily wrong. Also returns the home's real Census region and a "
+                "regional-variance note when a region can be resolved for this home's location."
             ),
             input_schema={"type": "object", "properties": {}},
             handler=lookup_rebuild_cost_reference_handler,
+        ),
+        Tool(
+            name="lookup_premium_reference",
+            description=(
+                "Look up a real (Insurance.com 2026) national average annual homeowners premium, "
+                "on a $300k dwelling-coverage basis, to judge whether the current policy's own "
+                "premium_annual -- or a mocked get_market_quotes figure -- is plausible before "
+                "treating either at face value."
+            ),
+            input_schema={"type": "object", "properties": {}},
+            handler=lookup_premium_reference_handler,
         ),
         Tool(
             name="get_hazard_risk",
