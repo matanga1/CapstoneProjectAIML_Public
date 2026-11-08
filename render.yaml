@@ -39,3 +39,11 @@ services:
         sync: false
       - key: R2_PUBLIC_BASE_URL
         sync: false
+      # Optional: enables POST /internal/tick-all so a scheduler (see
+      # .github/workflows/daily-tick.yml) can advance every home's tick
+      # once a day without a browser session -- the tick-based business
+      # rules (flag staleness, the snooze window) assume 1 tick = 1 day in
+      # production. Leave unset to keep that route refusing every request.
+      # Must match the CRON_SECRET secret set on the daily-tick workflow.
+      - key: INTERNAL_CRON_SECRET
+        sync: false

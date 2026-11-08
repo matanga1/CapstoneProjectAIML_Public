@@ -1321,6 +1321,55 @@ def main():
             _real_get_r2_client,
         )
 
+    # --- /internal/tick-all: the daily-cron endpoint (see
+    # .github/workflows/daily-tick.yml), machine-to-machine auth via a
+    # shared secret header rather than a browser session ---
+    _real_cron_secret = settings.INTERNAL_CRON_SECRET
+    try:
+        cron_client = TestClient(fastapi_app)
+
+        settings.INTERNAL_CRON_SECRET = None
+        unconfigured_response = cron_client.post("/internal/tick-all")
+        check(
+            "/internal/tick-all refuses every request (503) when INTERNAL_CRON_SECRET isn't configured",
+            unconfigured_response.status_code == 503,
+        )
+
+        settings.INTERNAL_CRON_SECRET = "verify-wiring-test-cron-secret"
+        no_header_response = cron_client.post("/internal/tick-all")
+        check("/internal/tick-all rejects a request with no X-Cron-Secret header", no_header_response.status_code == 403)
+
+        wrong_header_response = cron_client.post("/internal/tick-all", headers={"X-Cron-Secret": "wrong-secret"})
+        check(
+            "/internal/tick-all rejects a request with a mismatched X-Cron-Secret header",
+            wrong_header_response.status_code == 403,
+        )
+
+        tick_before_cron = home.current_tick
+        first_cron_response = cron_client.post(
+            "/internal/tick-all", headers={"X-Cron-Secret": "verify-wiring-test-cron-secret"}
+        )
+        db.refresh(home)
+        check(
+            "/internal/tick-all with a valid secret advances every home's tick, including the shared test home",
+            first_cron_response.status_code == 200
+            and home.id in first_cron_response.json()["ticked_home_ids"]
+            and home.current_tick == tick_before_cron + 1,
+        )
+
+        second_cron_response = cron_client.post(
+            "/internal/tick-all", headers={"X-Cron-Secret": "verify-wiring-test-cron-secret"}
+        )
+        db.refresh(home)
+        check(
+            "a second /internal/tick-all within MIN_TICK_INTERVAL_SECONDS rate-limits the same home instead of double-ticking it",
+            second_cron_response.status_code == 200
+            and home.id in second_cron_response.json()["rate_limited_home_ids"]
+            and home.current_tick == tick_before_cron + 1,
+        )
+    finally:
+        settings.INTERNAL_CRON_SECRET = _real_cron_secret
+
     # --- orchestrator no-ops cleanly when there's nothing pending ---
     empty_run_result = orchestrator.run(db, home, tick)
     check(

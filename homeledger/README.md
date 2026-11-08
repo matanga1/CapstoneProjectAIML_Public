@@ -1010,6 +1010,13 @@ demo." Fixed in code:
   retry/backoff and multi-worker fanout is a different, bigger thing
   this isn't, but it solves the actual pain point (a user staring at a
   spinning tab) without it.
+- **Daily tick scheduler** -- `POST /internal/tick-all` (shared-secret
+  auth, not a browser session) plus `.github/workflows/daily-tick.yml`,
+  a free GitHub Actions scheduled workflow that calls it once a day.
+  Makes the "1 tick = 1 day" assumption behind the flag-staleness
+  threshold (see the business-rule review below) actually true in
+  production, instead of ticks only ever advancing when someone clicks
+  "Run Next Tick."
 
 Flagged, but deliberately **not** fixed here -- each needs a real
 provisioned account/credential this session can't create on your
@@ -1021,7 +1028,10 @@ pick these up the moment they're set -- see "Free demo hosting" below):
 
 **Update**: Neon (Postgres) and Cloudflare R2 (photo storage) are now
 live on the demo deploy -- both items above are done. The business-rule
-review below also happened.
+review below also happened. The daily tick scheduler's code is in and
+tested; it still needs `INTERNAL_CRON_SECRET` (Render) and `CRON_SECRET`/
+`APP_BASE_URL` (GitHub Actions secrets/variables) actually set to turn on
+-- see "Free demo hosting" below.
 
 ### Flag-rule thresholds: product review outcome
 
@@ -1034,13 +1044,12 @@ happened to leave it:
   is. A cheaper quote still has to beat the current premium by 10%+
   before the Coverage agent surfaces it as a savings opportunity.
 - **Flag staleness** (`seed.py`'s `STALE_AFTER_TICKS`, 2 ticks) -- kept
-  at 2, but now explicitly documented against a decided production
-  cadence: **1 tick = 1 day**. There's no cron/scheduler driving ticks
-  automatically yet (a tick only advances when someone clicks "Run Next
-  Tick" or calls `POST /tick`) -- that's still a gap, but the *number*
-  of ticks-before-escalation is no longer floating free of any real-time
-  meaning. At daily cadence, an unresolved flag escalates to urgent
-  after 2 days.
+  at 2, now explicitly documented against a decided production cadence:
+  **1 tick = 1 day**, made real by `POST /internal/tick-all` and
+  `.github/workflows/daily-tick.yml` (see "Free demo hosting" below) --
+  a tick also still advances manually via "Run Next Tick" or
+  `POST /tick` for testing. At daily cadence, an unresolved flag
+  escalates to urgent after 2 days.
 - **IoT sensor risk tiers** (`mock_tools.py`'s `get_electrical_risk_reading`,
   `elevated_risk` >= 0.7 / `monitoring` >= 0.3) -- kept as placeholders.
   There's no real device or calibration data behind these yet (see the
@@ -1144,6 +1153,36 @@ zero other code changes:
 
 From then on, every new photo upload goes to R2 instead of local disk.
 Leave any of the five unset to keep using local disk exactly as before.
+
+#### Making ticks actually advance daily (not just when someone clicks a button)
+
+The tick-based business rules decided during product review (flag
+staleness, the snooze window -- see "Production-readiness notes" above)
+assume **1 tick = 1 day** in production. That's only true if something
+actually ticks every home once a day; otherwise a tick still only
+advances when someone clicks "Run Next Tick" on the dashboard.
+`.github/workflows/daily-tick.yml` is that something -- a free GitHub
+Actions scheduled workflow that calls the app's own
+`POST /internal/tick-all` once a day:
+
+1. Generate a random secret (anything long and unguessable --
+   `openssl rand -hex 32` works, or any password generator).
+2. On Render: your service -> **Environment** -> set
+   `INTERNAL_CRON_SECRET` to that secret -> save. Render redeploys
+   automatically. Until this is set, `/internal/tick-all` refuses every
+   request (503) rather than running as an unauthenticated endpoint.
+3. On GitHub: this repo -> **Settings** -> **Secrets and variables** ->
+   **Actions** -> **New repository secret** -> name it `CRON_SECRET`,
+   value = the same secret from step 1.
+4. Same page, **Variables** tab -> **New repository variable** -> name
+   it `APP_BASE_URL`, value = your Render URL (e.g.
+   `https://homeledger-demo.onrender.com`, no trailing slash).
+
+From then on, the workflow runs daily (13:00 UTC) and advances every
+home's tick by one. You can also trigger it on demand from this repo's
+**Actions** tab -> **Daily HomeLedger Tick** -> **Run workflow**, useful
+for testing without waiting for the schedule. Leave either secret/variable
+unset to keep this off -- the workflow no-ops instead of failing.
 
 ### Hugging Face Spaces (alternate, may require a paid plan)
 

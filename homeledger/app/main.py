@@ -406,6 +406,34 @@ def _run_tick_agents(home_id: int, tick: int) -> None:
         db.close()
 
 
+def _advance_tick_if_due(db, home: Home) -> int | None:
+    """Atomic "only proceed if enough time has passed since the last tick"
+    guard -- a single UPDATE...WHERE, not a read-then-write, so two
+    concurrent callers for the same home (a double-click, two tabs, or a
+    manual tick racing the daily cron below) can't both pass the check and
+    both increment/run a tick; whichever commits first wins the row, the
+    other's rowcount comes back 0. This is also the real cost-control
+    lever against runaway Claude API cost: every tick makes four real,
+    billed API calls. Returns the new tick number if this call won the
+    guard and advanced it, None if it was rate-limited (caller should skip
+    running agents for this home)."""
+    now = datetime.utcnow()
+    cutoff = now - timedelta(seconds=settings.MIN_TICK_INTERVAL_SECONDS)
+    guard_result = db.execute(
+        text('UPDATE homes SET last_tick_at = :now WHERE id = :home_id AND (last_tick_at IS NULL OR last_tick_at <= :cutoff)'),
+        {"now": now, "home_id": home.id, "cutoff": cutoff},
+    )
+    db.commit()
+    if guard_result.rowcount == 0:
+        return None
+    db.refresh(home)
+    home.current_tick += 1
+    tick = home.current_tick
+    db.add(home)
+    db.commit()
+    return tick
+
+
 @app.post("/tick", dependencies=[Depends(verify_csrf)])
 def run_tick(request: Request, background_tasks: BackgroundTasks):
     home_id = request.session.get("home_id")
@@ -419,32 +447,12 @@ def run_tick(request: Request, background_tasks: BackgroundTasks):
             request.session.pop("home_id", None)
             return RedirectResponse("/onboarding", status_code=303)
 
-        # Atomic "only proceed if enough time has passed since the last
-        # tick" guard -- a single UPDATE...WHERE, not a read-then-write, so
-        # two concurrent /tick requests for the same home (a double-click,
-        # two tabs) can't both pass the check and both increment/run a
-        # tick; whichever commits first wins the row, the other's rowcount
-        # comes back 0. This is also the real cost-control lever: every
-        # tick makes four real, billed Claude API calls, and nothing else
-        # in this app limits how often that can be triggered.
-        now = datetime.utcnow()
-        cutoff = now - timedelta(seconds=settings.MIN_TICK_INTERVAL_SECONDS)
-        guard_result = db.execute(
-            text('UPDATE homes SET last_tick_at = :now WHERE id = :home_id AND (last_tick_at IS NULL OR last_tick_at <= :cutoff)'),
-            {"now": now, "home_id": home.id, "cutoff": cutoff},
-        )
-        db.commit()
-        if guard_result.rowcount == 0:
+        tick = _advance_tick_if_due(db, home)
+        if tick is None:
             return RedirectResponse(
                 f"/?error=Please+wait+a+few+seconds+before+ticking+again+(min+interval:+{settings.MIN_TICK_INTERVAL_SECONDS}s)",
                 status_code=303,
             )
-        db.refresh(home)
-
-        home.current_tick += 1
-        tick = home.current_tick
-        db.add(home)
-        db.commit()
 
         # The tick's real work (four sequential multi-turn Claude
         # conversations) runs after this response is sent, not before --
@@ -453,6 +461,53 @@ def run_tick(request: Request, background_tasks: BackgroundTasks):
         # exists yet) and auto-refreshes until it's done.
         background_tasks.add_task(_run_tick_agents, home.id, tick)
         return RedirectResponse("/", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/internal/tick-all")
+def run_tick_all(request: Request, background_tasks: BackgroundTasks):
+    """Advances every home's tick by one, for a scheduler (see
+    .github/workflows/daily-tick.yml) to call once a day rather than
+    relying on someone clicking "Run Next Tick" -- the product decision
+    behind STALE_AFTER_TICKS and the rest of the tick-based business
+    rules (see "Production-readiness notes" in README.md) assumes 1 tick
+    = 1 day in production, which only holds if something actually ticks
+    every home daily.
+
+    Not session-scoped like every other route here -- there's no browser
+    session for a scheduled job to carry, so this is machine-to-machine
+    auth instead: a shared secret in the X-Cron-Secret header, checked
+    against INTERNAL_CRON_SECRET. Deliberately refuses every request
+    (503, not a silent no-op) when that env var isn't set, rather than
+    shipping an unauthenticated "run real billed API calls for every
+    home" endpoint by default. No CSRF check -- CSRF defends a browser
+    session's cookie against being driven by another site, which doesn't
+    apply to a bearer-secret, non-cookie caller.
+
+    Reuses the same per-home rate-limit/concurrency guard as /tick, so a
+    manual tick and this running close together can't double-tick the
+    same home, and returns a plain summary (ticked vs. rate-limited home
+    ids) rather than a redirect, since this is called by a script, not a
+    browser.
+    """
+    if not settings.INTERNAL_CRON_SECRET:
+        raise HTTPException(status_code=503, detail="INTERNAL_CRON_SECRET is not configured")
+    if request.headers.get("X-Cron-Secret") != settings.INTERNAL_CRON_SECRET:
+        raise HTTPException(status_code=403, detail="Invalid or missing X-Cron-Secret header")
+
+    db = SessionLocal()
+    try:
+        ticked: list[int] = []
+        rate_limited: list[int] = []
+        for home in db.query(Home).all():
+            tick = _advance_tick_if_due(db, home)
+            if tick is None:
+                rate_limited.append(home.id)
+                continue
+            ticked.append(home.id)
+            background_tasks.add_task(_run_tick_agents, home.id, tick)
+        return {"ticked_home_ids": ticked, "rate_limited_home_ids": rate_limited}
     finally:
         db.close()
 

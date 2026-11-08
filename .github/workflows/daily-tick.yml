@@ -1,0 +1,52 @@
+name: Daily HomeLedger Tick
+
+# Advances every home's tick by one, once a day, by calling the deployed
+# app's POST /internal/tick-all (see homeledger/app/main.py). Without this,
+# a "tick" only ever advances when someone clicks "Run Next Tick" on the
+# dashboard -- but the tick-based business rules already shipped (flag
+# staleness, the snooze window; see homeledger/README.md "Production-
+# readiness notes") assume 1 tick = 1 day in production. This workflow is
+# what actually makes that assumption true.
+#
+# Requires two things configured in this repo's Settings > Secrets and
+# variables > Actions:
+#   - Secret CRON_SECRET: must match the deployed app's own
+#     INTERNAL_CRON_SECRET env var (see homeledger/README.md "Free demo
+#     hosting" for the full runbook)
+#   - Variable APP_BASE_URL: the deployed app's base URL, e.g.
+#     "https://homeledger-demo.onrender.com" (no trailing slash)
+#
+# If either is missing, this workflow no-ops instead of failing the build
+# -- same convention as sync-hf-space.yml.
+
+on:
+  schedule:
+    # 13:00 UTC daily (~8am Eastern / 5am Pacific) -- arbitrary but
+    # consistent, so "a day" has a predictable meaning across runs.
+    - cron: "0 13 * * *"
+  workflow_dispatch: {}
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call POST /internal/tick-all
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          APP_BASE_URL: ${{ vars.APP_BASE_URL }}
+        run: |
+          set -e
+
+          if [ -z "${CRON_SECRET}" ] || [ -z "${APP_BASE_URL}" ]; then
+            echo "CRON_SECRET secret and/or APP_BASE_URL variable are not set -- skipping the daily tick."
+            echo "See homeledger/README.md 'Free demo hosting' for setup steps."
+            exit 0
+          fi
+
+          # Render's free tier spins the service down after 15 min idle,
+          # so this may be a cold start (~30-60s) -- a generous timeout and
+          # one retry absorb that instead of treating it as a real failure.
+          curl --fail --show-error --silent \
+            --max-time 90 --retry 1 --retry-delay 5 \
+            -X POST "${APP_BASE_URL}/internal/tick-all" \
+            -H "X-Cron-Secret: ${CRON_SECRET}"
