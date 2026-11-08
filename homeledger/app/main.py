@@ -885,7 +885,11 @@ def snooze_flag(request: Request, flag_id: int, ticks: int = Form(3)):
     if not home_id:
         return RedirectResponse("/onboarding", status_code=303)
 
-    ticks = max(1, min(ticks, 52))
+    # Capped at 12 (not a year's worth of ticks) per product review: assuming
+    # a tick = 1 day in production (see STALE_AFTER_TICKS in seed.py), that's
+    # ~2 weeks max -- long enough to be useful, short enough that nothing
+    # gets snoozed and forgotten for months.
+    ticks = max(1, min(ticks, 12))
 
     db = SessionLocal()
     try:

@@ -1016,15 +1016,42 @@ provisioned account/credential this session can't create on your
 behalf, not just a code change (the code above is already written to
 pick these up the moment they're set -- see "Free demo hosting" below):
 
-- **Actually creating the Neon/R2 accounts and pasting their credentials
-  into Render** -- the `DATABASE_URL`/R2 env var support above is real
-  and tested, but someone with account access has to go create them.
 - **SQLite's concurrency ceiling** -- already warned about at startup;
-  resolved the moment a real Postgres `DATABASE_URL` (e.g. Neon) is set.
-- **No business-rule review** of the thresholds embedded in code during
-  development (10% savings materiality, 2-tick flag staleness, the IoT
-  sensor's 0.3/0.7 risk tiers, etc.) -- these were reasonable engineering
-  guesses to ship something testable, not validated product decisions.
+  resolved the moment a real Postgres `DATABASE_URL` is set.
+
+**Update**: Neon (Postgres) and Cloudflare R2 (photo storage) are now
+live on the demo deploy -- both items above are done. The business-rule
+review below also happened.
+
+### Flag-rule thresholds: product review outcome
+
+The thresholds below were engineering guesses made to ship something
+testable, not validated product decisions -- each one got an explicit
+call rather than staying an unreviewed artifact of however development
+happened to leave it:
+
+- **Coverage savings materiality** (`coverage_agent.py`, 10%) -- kept as
+  is. A cheaper quote still has to beat the current premium by 10%+
+  before the Coverage agent surfaces it as a savings opportunity.
+- **Flag staleness** (`seed.py`'s `STALE_AFTER_TICKS`, 2 ticks) -- kept
+  at 2, but now explicitly documented against a decided production
+  cadence: **1 tick = 1 day**. There's no cron/scheduler driving ticks
+  automatically yet (a tick only advances when someone clicks "Run Next
+  Tick" or calls `POST /tick`) -- that's still a gap, but the *number*
+  of ticks-before-escalation is no longer floating free of any real-time
+  meaning. At daily cadence, an unresolved flag escalates to urgent
+  after 2 days.
+- **IoT sensor risk tiers** (`mock_tools.py`'s `get_electrical_risk_reading`,
+  `elevated_risk` >= 0.7 / `monitoring` >= 0.3) -- kept as placeholders.
+  There's no real device or calibration data behind these yet (see the
+  mocked-IoT section above), so tuning them now would just be guessing
+  more precisely; revisit once/if a real sensor partnership exists.
+- **Flag snooze window** (`main.py`'s `/flag/{id}/snooze`, previously
+  1-52 ticks) -- **changed**: narrowed to **1-12 ticks**. At the
+  daily-tick cadence decided above, that's up to ~2 weeks -- long enough
+  to be useful, short enough that nothing gets snoozed and forgotten for
+  months. Enforced both at the route (`max(1, min(ticks, 12))`) and in
+  the dashboard form's own `max` attribute.
 
 ## Free demo hosting
 

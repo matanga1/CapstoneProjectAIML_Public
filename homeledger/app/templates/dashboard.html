@@ -97,7 +97,7 @@
             </form>
             <form action="/flag/{{ f.id }}/snooze" method="post" class="quick-form needs-attention-snooze-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
-              <input type="number" name="ticks" value="3" min="1" max="52" title="Snooze for this many ticks">
+              <input type="number" name="ticks" value="3" min="1" max="12" title="Snooze for this many ticks">
               <span class="text-muted small">ticks</span>
               <button type="submit" class="btn btn-secondary btn-sm">Snooze</button>
             </form>
