@@ -38,10 +38,17 @@ jobs:
       # automatic GITHUB_TOKEN for *this* (private, source) repo -- that
       # token has no access to the separate public repo, which is exactly
       # why a second, differently-scoped token is used below only for the
-      # push step.
+      # push step. persist-credentials: false matters just as much here:
+      # actions/checkout's default (true) leaves a global
+      # http.https://github.com/.extraheader auth header configured for
+      # *all* github.com requests -- which git applies even when the push
+      # URL below embeds its own different token, silently overriding it
+      # and authenticating as github-actions[bot] instead (which has no
+      # access to the target repo, so the push is denied with a 403).
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Push main to the public repo
         env:
