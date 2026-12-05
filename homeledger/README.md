@@ -1184,6 +1184,36 @@ home's tick by one. You can also trigger it on demand from this repo's
 for testing without waiting for the schedule. Leave either secret/variable
 unset to keep this off -- the workflow no-ops instead of failing.
 
+### Keeping a public copy in sync (e.g. for a resume link)
+
+This repo is private (it's capstone coursework), but `.github/workflows/sync-public-repo.yml`
+mirrors its `main` branch -- real commit history included, not a flattened
+snapshot -- to a separate public repo on every push, so there's a
+checkable public link without making the private repo itself public.
+Order matters here: the public repo has to exist before you can scope a
+token to it.
+
+1. Create a new **public** repo on GitHub (github.com/new) -- empty, no
+   README/`.gitignore`/license so the first sync seeds it cleanly. Any
+   name works; `homeledger` reads clearly on a resume link.
+2. **Settings** -> **Developer settings** -> **Personal access tokens** ->
+   **Fine-grained tokens** -> **Generate new token**. Scope it to **only**
+   that new repo (Repository access -> Only select repositories), with
+   **Contents: Read and write** permission. Copy the token (shown once).
+3. On the **private** repo (this one): **Settings** -> **Secrets and
+   variables** -> **Actions** -> **Secrets** tab -> **New repository
+   secret** -> name it `PUBLIC_REPO_TOKEN`, value = the token from step 2.
+4. Same page, **Variables** tab -> **New repository variable** -> name it
+   `PUBLIC_REPO`, value = `your-username/your-repo-name` (e.g.
+   `matanga1/homeledger`).
+5. Trigger the first sync: this repo's **Actions** tab -> **Sync to
+   public showcase repo** -> **Run workflow** (or just push any commit to
+   `main`). The public repo now has this one's full history.
+
+From then on, every push to `main` here automatically force-pushes the
+same `main` branch to the public repo, so it never drifts out of date.
+Leave either secret/variable unset to keep this off.
+
 ### Hugging Face Spaces (alternate, may require a paid plan)
 
 A GitHub Action (`.github/workflows/sync-hf-space.yml`) mirrors the

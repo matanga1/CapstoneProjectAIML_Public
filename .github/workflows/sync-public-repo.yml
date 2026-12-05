@@ -1,0 +1,59 @@
+name: Sync to public showcase repo
+
+# Mirrors this repo's main branch, real commit history included, to a
+# separate public GitHub repo -- the private repo under
+# matanga1/CapstoneProjectAIML stays private (capstone submission), but a
+# public copy exists so the work is checkable from a resume link. Unlike
+# sync-hf-space.yml (which flattens to a single commit, since a Space only
+# needs to run the latest code), this pushes real history on purpose: the
+# point of the public copy is to let someone see the actual engineering
+# process -- commits, PR-sized changes, iteration -- not just a snapshot.
+#
+# This session's own git/gh access is scoped to this one repo and can't
+# create or push to a new repo directly, so this workflow does both the
+# one-time initial seed push and every future sync, authenticated with
+# *your* token instead.
+#
+# Requires two things configured in this repo's Settings > Secrets and
+# variables > Actions (see homeledger/README.md "Free demo hosting" for
+# the full runbook):
+#   - Secret PUBLIC_REPO_TOKEN: a GitHub personal access token (fine-
+#     grained, scoped to just the target public repo, Contents:
+#     Read and write) with push access to it
+#   - Variable PUBLIC_REPO: the target repo as "owner/name", e.g.
+#     "matanga1/homeledger"
+#
+# If either is missing, this workflow no-ops instead of failing the build.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      # fetch-depth: 0 (full history), using this job's own default,
+      # automatic GITHUB_TOKEN for *this* (private, source) repo -- that
+      # token has no access to the separate public repo, which is exactly
+      # why a second, differently-scoped token is used below only for the
+      # push step.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Push main to the public repo
+        env:
+          PUBLIC_REPO_TOKEN: ${{ secrets.PUBLIC_REPO_TOKEN }}
+          PUBLIC_REPO: ${{ vars.PUBLIC_REPO }}
+        run: |
+          set -e
+
+          if [ -z "${PUBLIC_REPO_TOKEN}" ] || [ -z "${PUBLIC_REPO}" ]; then
+            echo "PUBLIC_REPO_TOKEN secret and/or PUBLIC_REPO variable are not set -- skipping the public-repo sync."
+            echo "See homeledger/README.md 'Free demo hosting' for setup steps."
+            exit 0
+          fi
+
+          git push "https://x-access-token:${PUBLIC_REPO_TOKEN}@github.com/${PUBLIC_REPO}.git" "HEAD:main" --force
