@@ -7,7 +7,7 @@ name: Sync HomeLedger to Hugging Face Space
 # writes back to the Space.
 #
 # Requires two things configured in this repo's Settings > Secrets and
-# variables > Actions (see homeledger/README.md "Free demo hosting" section
+# variables > Actions (see docs/hosting.md
 # for the full runbook):
 #   - Secret HF_TOKEN: a Hugging Face access token with write access
 #   - Variable HF_SPACE: the target Space, e.g. "your-hf-username/homeledger-demo"
@@ -36,7 +36,7 @@ jobs:
 
           if [ -z "${HF_TOKEN}" ] || [ -z "${HF_SPACE}" ]; then
             echo "HF_TOKEN secret and/or HF_SPACE variable are not set -- skipping Hugging Face sync."
-            echo "See homeledger/README.md 'Free demo hosting' for setup steps."
+            echo "See docs/hosting.md for setup steps."
             exit 0
           fi
 

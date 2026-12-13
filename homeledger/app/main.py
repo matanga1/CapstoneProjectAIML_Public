@@ -471,7 +471,7 @@ def run_tick_all(request: Request, background_tasks: BackgroundTasks):
     .github/workflows/daily-tick.yml) to call once a day rather than
     relying on someone clicking "Run Next Tick" -- the product decision
     behind STALE_AFTER_TICKS and the rest of the tick-based business
-    rules (see "Production-readiness notes" in README.md) assumes 1 tick
+    rules (see docs/production-notes.md) assumes 1 tick
     = 1 day in production, which only holds if something actually ticks
     every home daily.
 

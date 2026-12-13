@@ -22,13 +22,13 @@ services:
       # Render's own disk resets on every deploy, so leaving this unset
       # falls back to ephemeral SQLite (app/config.py's default) -- fine
       # for a quick look, but every code push wipes onboarding data. See
-      # homeledger/README.md "Free demo hosting" for setup steps.
+      # docs/hosting.md for setup steps.
       - key: DATABASE_URL
         sync: false
       # Optional: Cloudflare R2 object storage for homeowner photo uploads,
       # instead of local disk (which is wiped on every redeploy here, same
       # reasoning as DATABASE_URL above). Leave unset to keep using local
-      # disk. See homeledger/README.md "Free demo hosting" for setup steps.
+      # disk. See docs/hosting.md for setup steps.
       - key: R2_ACCOUNT_ID
         sync: false
       - key: R2_ACCESS_KEY_ID

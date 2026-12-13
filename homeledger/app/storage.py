@@ -7,12 +7,11 @@ credentials to .env is a pure drop-in -- no caller code changes.
 
 Local disk (UPLOADS_DIR, served via /static) is fine for a single demo
 instance, but doesn't survive a redeploy on most hosts and has no
-per-session storage quota -- see "Production-readiness notes" in
-README.md. R2 was chosen over AWS S3 for the free tier: 10GB storage, no
+per-session storage quota -- see docs/production-notes.md. R2 was chosen over AWS S3 for the free tier: 10GB storage, no
 egress fees, and the same boto3 S3 client works against it by pointing
 at R2's own endpoint URL instead of AWS's.
 
-Setup (see README.md "Free demo hosting" for the full walkthrough):
+Setup (see docs/hosting.md for the full walkthrough):
 create a Cloudflare account, an R2 bucket, an R2 API token, and either
 enable the bucket's own r2.dev public URL or map a custom domain to it --
 then set R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY /

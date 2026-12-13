@@ -4,15 +4,14 @@ name: Daily HomeLedger Tick
 # app's POST /internal/tick-all (see homeledger/app/main.py). Without this,
 # a "tick" only ever advances when someone clicks "Run Next Tick" on the
 # dashboard -- but the tick-based business rules already shipped (flag
-# staleness, the snooze window; see homeledger/README.md "Production-
-# readiness notes") assume 1 tick = 1 day in production. This workflow is
+# staleness, the snooze window; see docs/production-notes.md) assume 1 tick = 1 day in production. This workflow is
 # what actually makes that assumption true.
 #
 # Requires two things configured in this repo's Settings > Secrets and
 # variables > Actions:
 #   - Secret CRON_SECRET: must match the deployed app's own
-#     INTERNAL_CRON_SECRET env var (see homeledger/README.md "Free demo
-#     hosting" for the full runbook)
+#     INTERNAL_CRON_SECRET env var (see docs/hosting.md for
+#     the full runbook)
 #   - Variable APP_BASE_URL: the deployed app's base URL, e.g.
 #     "https://homeledger-demo.onrender.com" (no trailing slash)
 #
@@ -39,7 +38,7 @@ jobs:
 
           if [ -z "${CRON_SECRET}" ] || [ -z "${APP_BASE_URL}" ]; then
             echo "CRON_SECRET secret and/or APP_BASE_URL variable are not set -- skipping the daily tick."
-            echo "See homeledger/README.md 'Free demo hosting' for setup steps."
+            echo "See docs/hosting.md for setup steps."
             exit 0
           fi
 

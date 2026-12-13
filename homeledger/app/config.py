@@ -20,7 +20,7 @@ class Settings:
     # "both" | "gap_only" | "savings_only". Applies to any home whose own
     # Home.coverage_mode is unset (None), so abandoning one arm later is
     # flipping this one setting, not a code change. See "Running the A/B"
-    # in README.md.
+    # in docs/architecture.md.
     COVERAGE_MODE_DEFAULT = os.environ.get("COVERAGE_MODE_DEFAULT", "both")
     # Which quote source the Coverage agent's get_market_quotes tool hits --
     # "open_market" (other carriers) | "carrier_catalog" (the policy's own
@@ -32,8 +32,7 @@ class Settings:
     # Not production-ready; set a real secret via env before any real deploy.
     SECRET_KEY = os.environ.get("SECRET_KEY", "dev-secret-key")
     # Shared secret for POST /internal/tick-all (the daily-cron endpoint --
-    # see .github/workflows/daily-tick.yml and "Production-readiness notes"
-    # in README.md). None by default, which makes that route refuse every
+    # see .github/workflows/daily-tick.yml and docs/production-notes.md). None by default, which makes that route refuse every
     # request rather than silently accepting an unauthenticated call that
     # triggers real, billed API calls for every home.
     INTERNAL_CRON_SECRET = os.environ.get("INTERNAL_CRON_SECRET")

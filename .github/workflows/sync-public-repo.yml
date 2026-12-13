@@ -15,7 +15,7 @@ name: Sync to public showcase repo
 # *your* token instead.
 #
 # Requires two things configured in this repo's Settings > Secrets and
-# variables > Actions (see homeledger/README.md "Free demo hosting" for
+# variables > Actions (see docs/hosting.md for
 # the full runbook):
 #   - Secret PUBLIC_REPO_TOKEN: a GitHub personal access token (fine-
 #     grained, scoped to just the target public repo, Contents:
@@ -59,7 +59,7 @@ jobs:
 
           if [ -z "${PUBLIC_REPO_TOKEN}" ] || [ -z "${PUBLIC_REPO}" ]; then
             echo "PUBLIC_REPO_TOKEN secret and/or PUBLIC_REPO variable are not set -- skipping the public-repo sync."
-            echo "See homeledger/README.md 'Free demo hosting' for setup steps."
+            echo "See docs/hosting.md for setup steps."
             exit 0
           fi
 
