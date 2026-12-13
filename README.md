@@ -6,6 +6,10 @@ Think of it as a vehicle history report, like CARFAX, but for a house: one trust
 
 > AI Product Academy capstone project, built by Juan Camilo Camargo.
 
+**[Try the live demo](https://homeledger-demo.onrender.com)** (the first load can take about a minute while the free host wakes up).
+
+![HomeLedger dashboard after one simulated week for a sample home: open flags, coverage and the homeowner's equipment](docs/img/dashboard.png)
+
 ## The problem
 
 A home is most people's largest asset, yet its history is scattered or lost. Few owners know how old their water heater is, when the roof was last serviced, or whether their insurance would cover a rebuild. Buyers, insurers, lenders and tax assessors each rebuild that picture from scratch.
