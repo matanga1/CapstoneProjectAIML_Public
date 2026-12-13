@@ -8,7 +8,7 @@ Think of it as a vehicle history report, like CARFAX, but for a house: one trust
 
 **[Try the live demo](https://homeledger-demo.onrender.com)** (the first load can take about a minute while the free host wakes up).
 
-![HomeLedger dashboard after one simulated week for a sample home: open flags, coverage and the homeowner's equipment](docs/img/dashboard.png)
+![HomeLedger dashboard for a sample home after one agent run: open flags, coverage and the homeowner's equipment](docs/img/dashboard.png)
 
 ## The problem
 
