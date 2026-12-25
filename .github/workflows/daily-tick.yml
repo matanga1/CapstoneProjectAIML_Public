@@ -13,7 +13,8 @@ name: Daily HomeLedger Tick
 #     INTERNAL_CRON_SECRET env var (see docs/hosting.md for
 #     the full runbook)
 #   - Variable APP_BASE_URL: the deployed app's base URL, e.g.
-#     "https://homeledger-demo.onrender.com" (no trailing slash)
+#     "https://homeledger-demo.onrender.com" (a trailing slash is
+#     tolerated: the job strips it before building the URL)
 #
 # If either is missing, this workflow no-ops instead of failing the build
 # -- same convention as sync-hf-space.yml.
@@ -45,7 +46,11 @@ jobs:
           # Render's free tier spins the service down after 15 min idle,
           # so this may be a cold start (~30-60s) -- a generous timeout and
           # one retry absorb that instead of treating it as a real failure.
+          # Strip any trailing slash so a pasted "https://host/" doesn't
+          # become "https://host//internal/tick-all" (a 404).
+          BASE_URL="${APP_BASE_URL%/}"
+
           curl --fail --show-error --silent \
             --max-time 90 --retry 1 --retry-delay 5 \
-            -X POST "${APP_BASE_URL}/internal/tick-all" \
+            -X POST "${BASE_URL}/internal/tick-all" \
             -H "X-Cron-Secret: ${CRON_SECRET}"
