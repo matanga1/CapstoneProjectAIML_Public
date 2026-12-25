@@ -20,7 +20,7 @@ Amazon is left out. It blocks third-party agents, so there is nothing for HomeLe
 
 ## The ten cases
 
-The template is [`job-test/cases-template.csv`](job-test/cases-template.csv). Each case has a symptom, an appliance (brand and model), one **tested part**, and whether that part really fits (`truth_fits`).
+The template is [`job-test/cases-template.csv`](job-test/cases-template.csv). Each case has a symptom, an appliance (brand and model), one **tested part** (plus any older numbers for it), and whether that part really fits (`truth_fits`).
 
 | Type | Count | What it checks |
 | --- | --- | --- |
@@ -40,6 +40,10 @@ This is the part that decides whether the whole test is worth anything.
 3. **Two people verify each case**, or one person checks two independent sources. Put the verifier in `verified_by`.
 4. **For near-miss cases**, find a model that differs by a character or two (a suffix or revision) and confirm in the manufacturer's documents that the part differs between the two. If you can't confirm it, drop the case and pick another.
 5. **Write the truth down before looking at any retailer.** Otherwise the retailer's answer will quietly become the answer.
+6. **Handle superseded part numbers.** Manufacturers replace numbers over time, and a retailer listing the new one is right even if an older manufacturer document shows the old one. Test the current number, and list the old one in `alternate_part_numbers`.
+7. **Drop a case if trusted sources disagree.** A case enters the test only when the manufacturer's own lookup settles it. Retailer parts pages, including the big parts specialists, are never ground truth.
+
+I tried to build the cases from the web alone and could not get a single one to manufacturer-verified. [The candidates page](job-test/candidates.md) shows what I found, where sources conflict, and why the fastest route is your own appliances.
 
 ## What is recorded
 
