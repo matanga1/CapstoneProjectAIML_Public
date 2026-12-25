@@ -52,14 +52,14 @@ It is tested against local stub sites in `verify_wiring.py`. I have not run it a
 
 ### 2. The job test (what actually matters)
 
-Take ten real repairs from the demo home: a symptom, the appliance's brand and model, and the part that fixes it. For each retailer, with no human help, record:
+The full plan is in [the job test](agentic-job-test.md). In short: take ten real repairs, each with a symptom, a real appliance model and the part that fits it, verified against the manufacturer's own documents. (The demo home can't supply them, because its brands are invented.) For each retailer, a person records what the site makes available to a program, scored on:
 
 | Metric | What it tells you |
 | --- | --- |
 | **Fit coverage**: share of the ten where the site gives a machine-readable yes or no on fit | Whether fit is available to an agent at all |
 | **Fit accuracy**: share of those answers that match the manufacturer's own parts diagram | Whether the answer can be trusted. A confident wrong fit is worse than no answer |
 | **Price parity**: share where the price in the structured data matches the price on the page | Whether an agent quotes what the owner will pay |
-| **Stock freshness**: share where "in stock" is still true when checked an hour later | Whether the owner is promised something the shelf can't deliver |
+| **Stock freshness**: share of observations where the stock status in the structured data agrees with what the cart actually does, at the start and an hour later | Whether the owner is promised something the shelf can't deliver |
 | **Hand-off success**: share where the owner can reach a filled cart or checkout in two steps or fewer | Whether the last step works without an agent buying anything |
 
 I'd rank retailers on fit accuracy first. A site with open access and legible pages but wrong fit answers would be a bad partner for a product whose promise is "we checked that it fits".

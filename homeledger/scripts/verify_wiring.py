@@ -1523,6 +1523,76 @@ def main():
         closed_report["automated_score"] == 0 and closed_report["findings"]["robots"]["allowed"] == [],
     )
 
+    # --- job-test scorer: metric definitions checked on a tiny synthetic data set ---
+    import csv as _csv
+    import tempfile
+
+    import score_job_test
+
+    def _write_csv(path, header, rows):
+        with open(path, "w", newline="", encoding="utf-8") as handle:
+            writer = _csv.writer(handle)
+            writer.writerow(header)
+            writer.writerows(rows)
+
+    with tempfile.TemporaryDirectory() as scratch_dir:
+        cases_csv = os.path.join(scratch_dir, "cases.csv")
+        results_csv = os.path.join(scratch_dir, "results.csv")
+        _write_csv(cases_csv, ["case_id", "case_type", "truth_fits"], [["A1", "normal", "yes"], ["A2", "normal", "yes"], ["A3", "near_miss", "no"], ["A4", "near_miss", "no"]])
+        result_header = [
+            "case_id", "retailer", "found_part", "fit_access", "fit_answer", "price_page", "price_structured",
+            "stock_structured_t0", "stock_actual_t0", "stock_structured_t1", "stock_actual_t1", "handoff_steps",
+        ]
+        _write_csv(
+            results_csv,
+            result_header,
+            [
+                ["A1", "ShopX", "yes", "structured_page", "yes", "10.00", "10.00", "in_stock", "in_stock", "in_stock", "in_stock", "1"],
+                ["A2", "ShopX", "yes", "structured_page", "yes", "20.00", "20.00", "in_stock", "in_stock", "in_stock", "out", "2"],
+                ["A3", "ShopX", "yes", "structured_page", "no", "30.00", "31.00", "out", "out", "", "", "3"],
+                ["A4", "ShopX", "yes", "structured_page", "yes", "40.00", "40.00", "", "", "", "", ""],
+                ["A1", "ShopY", "yes", "form_only", "yes", "", "", "", "", "", "", ""],
+                ["A2", "ShopY", "yes", "form_only", "yes", "", "", "", "", "", "", ""],
+                ["A3", "ShopY", "yes", "form_only", "no", "", "", "", "", "", "", ""],
+                ["A4", "ShopY", "yes", "form_only", "no", "", "", "", "", "", "", ""],
+            ],
+        )
+        scored = score_job_test.score(cases_csv, results_csv)
+        shop_x, shop_y = scored["ShopX"], scored["ShopY"]
+        check(
+            "job-test scorer: fit coverage counts only machine-readable answers, accuracy counts every answer, and a 'fits' answer for a part that doesn't fit is a critical error",
+            shop_x["fit_coverage"] == 1.0
+            and shop_x["fit_accuracy"] == 0.75
+            and shop_x["critical_errors"] == ["A4"]
+            and shop_y["fit_coverage"] == 0.0
+            and shop_y["fit_accuracy"] == 1.0
+            and shop_y["critical_errors"] == [],
+        )
+        check(
+            "job-test scorer: price parity, stock freshness and hand-off success follow their definitions",
+            shop_x["price_parity"] == 0.75
+            and shop_x["stock_freshness"] == 0.8  # 5 paired observations (A3 has no t1), 4 agree
+            and shop_x["handoff_success"] == 0.5
+            and shop_y["price_parity"] is None
+            and shop_y["handoff_success"] == 0.0,
+        )
+        _write_csv(results_csv, result_header, [["A1", "ShopX", "yes", "magic", "yes", "", "", "", "", "", "", ""]])
+        try:
+            score_job_test.score(cases_csv, results_csv)
+            bad_value_rejected = False
+        except score_job_test.InputError as exc:
+            bad_value_rejected = "row 2" in str(exc) and "fit_access" in str(exc)
+        _write_csv(results_csv, result_header, [["Z9", "ShopX", "yes", "api", "yes", "", "", "", "", "", "", ""]])
+        try:
+            score_job_test.score(cases_csv, results_csv)
+            unknown_case_rejected = False
+        except score_job_test.InputError as exc:
+            unknown_case_rejected = "Z9" in str(exc)
+        check(
+            "job-test scorer: a bad value or an unknown case id stops the run and names the row, instead of scoring around it",
+            bad_value_rejected and unknown_case_rejected,
+        )
+
     # --- agentic commerce: DIY triage, mock merchant/checkout, the
     # propose/approve split and every server-side check that stands between
     # a model's output and a purchase (see docs/agentic-commerce.md) ---
