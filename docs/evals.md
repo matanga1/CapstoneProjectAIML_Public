@@ -49,7 +49,7 @@ A few things worth knowing before running it:
 
 Beyond the clear-cut "obviously risky" vs. "obviously healthy" scenarios,
 the suite also covers the messier cases where judgment failures actually
-tend to hide -- 27 additional scenarios (49 total), tagged `[unhappy: ...]`
+tend to hide -- 30 additional scenarios (53 total), tagged `[unhappy: ...]`
 in the report:
 
 - **Data robustness**: missing/null fields, an empty equipment list --
@@ -237,7 +237,7 @@ Each scenario lands in one bucket:
 manual and billed, so `homeledger-evals.yml` runs are often scoped to a
 handful of scenarios via its `scenario_labels` input to control cost
 (exactly how the Maintenance flake above was investigated) rather than a
-full 49-scenario sweep every time. That means most of the golden set can
+full 53-scenario sweep every time. That means most of the golden set can
 sit in "never observed" for a long stretch -- that's a real, honest gap
 in what's actually been verified across time, not a bug in the report.
 Running `eval_agents.py` with no `scenario_labels` filter periodically is

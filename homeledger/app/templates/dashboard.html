@@ -15,7 +15,7 @@
 
   <div class="container">
     {% if error %}
-    <div class="alert alert-danger">Tick failed: {{ error }}</div>
+    <div class="alert alert-danger">{{ error }}</div>
     {% endif %}
     {% if tick_in_progress %}
     <div class="alert alert-info">Tick {{ home.current_tick }} is still running in the background (four agents, real Claude calls) -- this page will refresh automatically.</div>
@@ -170,6 +170,63 @@
         </div>
         {% endif %}
 
+        <h3>DIY repairs</h3>
+        {% set open_intents = purchase_intents | selectattr("status", "equalto", "proposed") | list %}
+        {% set past_intents = purchase_intents | rejectattr("status", "equalto", "proposed") | list %}
+        {% for pi in open_intents %}
+        <div class="card homeowner-card purchase-card">
+          <div class="card-header">
+            <h3>{{ pi.part_name }}</h3>
+            <span class="badge badge-warning">Needs your approval</span>
+          </div>
+          <div class="small">
+            <div>For your <strong>{{ equipment_names.get(pi.equipment_id, "equipment") }}</strong></div>
+            <div>{{ pi.merchant_name }}: <strong>${{ "{:,.2f}".format(pi.total_usd) }}</strong>
+              (part ${{ "{:,.2f}".format(pi.price_usd) }} + shipping ${{ "{:,.2f}".format(pi.shipping_usd) }})</div>
+            {% if pi.compatibility %}<div>Fit: {{ pi.compatibility.detail }}</div>{% endif %}
+            {% if pi.problem %}<div>Problem: {{ pi.problem }}</div>{% endif %}
+            {% if pi.rationale %}<div class="text-muted mt-2">{{ pi.rationale }}</div>{% endif %}
+            {% if pi.diy_assessment %}
+            <div class="mt-2">About {{ pi.diy_assessment.part_minutes or pi.diy_assessment.typical_minutes }} minutes
+              ({{ pi.diy_assessment.part_difficulty }}). Tools: {{ pi.diy_assessment.tools | join(", ") }}.</div>
+            {% for caution in pi.diy_assessment.cautions %}<div>Safety: {{ caution }}</div>{% endfor %}
+            {% endif %}
+          </div>
+          <div class="nudge-response-actions">
+            <form action="/purchase/{{ pi.id }}/approve" method="post">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+              <button type="submit" class="btn btn-primary btn-sm">Approve and order</button>
+            </form>
+            <form action="/purchase/{{ pi.id }}/decline" method="post">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+              <button type="submit" class="btn btn-secondary btn-sm">Decline</button>
+            </form>
+          </div>
+          <p class="text-muted small mt-2">Mocked merchant and payment: no real order is placed and no money moves.</p>
+        </div>
+        {% endfor %}
+        {% for pi in past_intents %}
+        <div class="small text-muted">
+          {{ pi.part_name }} ({{ equipment_names.get(pi.equipment_id, "equipment") }}), ${{ "{:,.2f}".format(pi.total_usd) }}:
+          <strong>{{ pi.status }}</strong>{% if pi.failure_reason %} &mdash; {{ pi.failure_reason }}{% endif %}
+        </div>
+        {% endfor %}
+        {% if not purchase_intents %}
+        <p class="text-muted">Nothing suggested yet. When an agent finds a small, safe fix, it shows up here for you to approve.</p>
+        {% endif %}
+        <div class="card homeowner-card">
+          <div class="card-header"><h3>Spending limits for suggested repairs</h3></div>
+          <form action="/mandate" method="post" class="quick-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+            <input type="number" name="per_purchase_limit_usd" min="0" max="2000" step="1" value="{{ '%.0f'|format(mandate.per_purchase_limit_usd) }}" title="Per purchase" required>
+            <span class="text-muted small">per purchase</span>
+            <input type="number" name="monthly_limit_usd" min="0" max="5000" step="1" value="{{ '%.0f'|format(mandate.monthly_limit_usd) }}" title="Per 30 days" required>
+            <span class="text-muted small">per 30 days</span>
+            <button type="submit" class="btn btn-secondary btn-sm">Save</button>
+          </form>
+          <p class="text-muted small mt-2">Ordered in the last 30 days: ${{ "{:,.2f}".format(spent_30d) }}. Agents can only suggest; nothing is bought until you approve it.</p>
+        </div>
+
         <h3>Activity</h3>
         <div class="agent-feed homeowner-feed">
           {% for item in homeowner_feed %}
@@ -286,6 +343,19 @@
             </label>
             <div class="form-actions"><button type="submit" class="btn btn-primary">Add Equipment</button></div>
           </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h3>Load demo appliances</h3></div>
+          <form action="/home/demo-inventory" method="post" class="quick-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+            <button type="submit" class="btn btn-secondary">Fill this home with synthetic appliances</button>
+          </form>
+          <p class="text-muted small mt-2">
+            Adds a full house of invented appliances and devices (fictional brands and models) so the agents have
+            a realistic spread to work on: some fine, some safe to fix yourself, some that need a professional.
+            Safe to press twice; it skips anything already there.
+          </p>
         </div>
 
         <h2>Home Valuation</h2>

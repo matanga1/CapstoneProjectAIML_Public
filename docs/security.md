@@ -50,6 +50,15 @@ Per-agent surface summary:
   injection vector for all three, since all three read it as part of
   their perception. `resolve_flag`'s ownership checks (above) are the
   structural backstop for the "hide a real risk" case specifically.
+- **Equipment (DIY purchasing)** -- merchant listing text is a second
+  untrusted-text surface, and the first one that sits next to money. The
+  structural defense is that the agent has no tool that spends anything:
+  `propose_diy_purchase` only writes a proposal, the model passes an
+  `offer_id` rather than a price or merchant (the server re-resolves it),
+  fit and the DIY safety rules are re-checked server-side, and only the
+  owner's CSRF-protected, home-scoped approval runs a checkout. Free text
+  can add a safety blocker but never remove one. See
+  [agentic commerce](agentic-commerce.md).
 - **Orchestrator** -- a systematic review of every tool handler (not a
   test failure -- this was found by reading the code, the same way you'd
   audit for drift) turned up that `dispatch_nudge`/`queue_nudge` had no

@@ -248,3 +248,58 @@ class InsurancePolicy(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     home = relationship("Home", back_populates="insurance_policy")
+
+
+class Mandate(Base):
+    """What the homeowner has authorized agents to propose spending, per
+    home. In the mock this is a plain row of limits; in a real agentic-
+    commerce deployment the equivalent is a signed, verifiable credential
+    (see docs/agentic-commerce.md). There is deliberately no auto-approve
+    field: no agent tool can complete a purchase, so a limit here only
+    ever bounds what can be proposed and what the owner's approval can
+    execute."""
+
+    __tablename__ = "mandates"
+
+    id = Column(Integer, primary_key=True)
+    home_id = Column(Integer, ForeignKey("homes.id"), nullable=False, unique=True)
+    per_purchase_limit_usd = Column(Float, nullable=False, default=150.0)
+    monthly_limit_usd = Column(Float, nullable=False, default=300.0)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class PurchaseIntent(Base):
+    """A DIY part purchase an agent proposed and the owner has yet to
+    approve, or has approved, declined or had fail. Price, merchant and
+    part are copied from the server-side catalog at proposal time (never
+    from model output) and re-checked at approval."""
+
+    __tablename__ = "purchase_intents"
+
+    id = Column(Integer, primary_key=True)
+    home_id = Column(Integer, ForeignKey("homes.id"), nullable=False, index=True)
+    equipment_id = Column(Integer, ForeignKey("equipment.id"), nullable=False, index=True)
+    flag_id = Column(Integer, ForeignKey("ledger_flags.id"), nullable=True)
+    # Plain String, not an Enum: "proposed" | "purchased" | "declined" |
+    # "failed". Same soft-enum reasoning as LedgerFlag.flag_type.
+    status = Column(String(20), nullable=False, default="proposed")
+    offer_id = Column(String(120), nullable=False)
+    part_number = Column(String(60), nullable=False)
+    part_name = Column(String(200), nullable=False)
+    merchant_name = Column(String(120), nullable=False)
+    price_usd = Column(Float, nullable=False)
+    shipping_usd = Column(Float, nullable=False, default=0.0)
+    total_usd = Column(Float, nullable=False)
+    compatibility = Column(JSON, nullable=True)
+    diy_assessment = Column(JSON, nullable=True)
+    problem = Column(Text, nullable=True)
+    # The agent's own explanation. Model-written text: shown to the owner
+    # escaped, and never fed back into a decision.
+    rationale = Column(Text, nullable=True)
+    checkout_session = Column(JSON, nullable=True)
+    order = Column(JSON, nullable=True)
+    failure_reason = Column(String(300), nullable=True)
+    tick_proposed = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    decided_at = Column(DateTime, nullable=True)

@@ -21,7 +21,10 @@
 - **Equipment Lifecycle agent** (`app/agents/equipment_agent.py`) -- goal:
   minimize the cost of unplanned equipment failure. Reads `equipment[]` +
   `repair_history`; tools: `get_contractor_quotes`, `lookup_equipment_spec`,
-  `raise_flag`, `draft_nudge`.
+  `raise_flag`, `draft_nudge`. It can also propose a DIY fix for a safe,
+  specific part failure (`assess_diy_feasibility`, `find_replacement_part`,
+  `propose_diy_purchase`); it can propose but never buy, and the owner
+  approves on the dashboard. See [agentic commerce](agentic-commerce.md).
 - **Maintenance agent** (`app/agents/maintenance_agent.py`) -- goal: keep
   the home ahead of preventive-maintenance windows (seasonal/weather-
   triggered, not a fixed calendar). Tools: `get_weather_forecast`,

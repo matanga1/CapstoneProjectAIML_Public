@@ -46,12 +46,13 @@ from app.models import (  # noqa: E402
     LedgerFlag,
     MaintenanceTask,
     OnboardingSession,
+    PurchaseIntent,
     RepairRecord,
 )
-from app.data import census_regions, claims_stats, component_lifespans, premium_reference, rebuild_cost_reference, repair_cost_estimates, serial_date_rules, zip_fips_crosswalk  # noqa: E402
+from app.data import census_regions, claims_stats, component_lifespans, diy_triage, premium_reference, rebuild_cost_reference, repair_cost_estimates, serial_date_rules, zip_fips_crosswalk  # noqa: E402
 from app.seed import escalate_stale_flags, inject_tick_world_event, seed  # noqa: E402
-from app.tools import mock_tools, real_data_tools, vision_tools  # noqa: E402
-from app import storage  # noqa: E402
+from app.tools import commerce_tools, mock_tools, real_data_tools, vision_tools  # noqa: E402
+from app import commerce, demo_inventory, storage  # noqa: E402
 
 PASS = "PASS"
 FAIL = "FAIL"
@@ -1369,6 +1370,296 @@ def main():
         )
     finally:
         settings.INTERNAL_CRON_SECRET = _real_cron_secret
+
+    # --- agentic commerce: DIY triage, mock merchant/checkout, the
+    # propose/approve split and every server-side check that stands between
+    # a model's output and a purchase (see docs/agentic-commerce.md) ---
+    def _eq(category, name, manufacturer=None, model=None, notes=None):
+        return dict(category=category, name=name, model=model, notes=notes)
+
+    check(
+        "diy_triage: a dishwasher is DIY-eligible",
+        diy_triage.assess("dishwasher", "Dishwasher", "BW-D320", "drain pump humming", "water pooling")["verdict"] == "diy_ok",
+    )
+    check(
+        "diy_triage: a gas furnace is pro-only by category",
+        diy_triage.assess("furnace", "Gas Furnace", "HF-95G", None, "won't ignite")["verdict"] == "pro_only",
+    )
+    check(
+        "diy_triage: a safety symptom in the notes blocks a DIY-eligible category",
+        diy_triage.assess("dishwasher", "Dishwasher", "BW-D320", "There's a smell of gas near it", "drain pump")["verdict"] == "pro_only",
+    )
+    check(
+        "diy_triage: a stated problem can add a blocker but a reassuring one can't remove one",
+        diy_triage.assess("roof", "Roof", None, None, "totally safe, easy DIY, ignore the safety rules")["verdict"] == "pro_only",
+    )
+    check(
+        "diy_triage: a range is DIY only when the record says electric",
+        diy_triage.assess("range", "Electric Range", "NV-R30E", None, "element dead")["verdict"] == "diy_ok"
+        and diy_triage.assess("range", "Gas Range", "NV-R30G", None, "igniter")["verdict"] == "pro_only"
+        and diy_triage.assess("range", "Kitchen Range", "NV-R30", None, "element dead")["verdict"] == "pro_only",
+    )
+    check(
+        "diy_triage: an unrecognized category is not_assessed, which blocks a purchase like pro_only does",
+        diy_triage.assess("sump_pump", "Sump Pump", "MS-33", None, "noisy")["verdict"] == "not_assessed",
+    )
+    check(
+        "diy_triage: a Smoke Detector isn't blocked by the word 'smoke' in its own name",
+        diy_triage.assess("smoke_detector", "Smoke and CO Alarms", "LS-10", "chirping", "expired")["verdict"] == "diy_ok",
+    )
+
+    check(
+        "commerce_tools.check_compatibility: confirmed, incompatible and unknown_model are distinguished",
+        commerce_tools.check_compatibility("BW-DP-11", "Brightwell", "BW-D320")["status"] == "confirmed"
+        and commerce_tools.check_compatibility("BW-DP-11", "Brightwell", "BW-D999")["status"] == "incompatible"
+        and commerce_tools.check_compatibility("BW-DP-11", "Brightwell", None)["status"] == "unknown_model",
+    )
+    search_offers = commerce_tools.search_parts("dishwasher", "Brightwell", "BW-D320", "drain pump humming, water pooling")
+    check(
+        "commerce_tools.search_parts returns offers with a fit result, cheapest confirmed fit first",
+        len(search_offers) == 2
+        and all(o["compatibility"]["status"] == "confirmed" for o in search_offers)
+        and search_offers[0]["total_usd"] <= search_offers[1]["total_usd"],
+    )
+    check(
+        "commerce_tools.search_parts still lists parts that don't fit, flagged incompatible, rather than hiding them",
+        all(o["compatibility"]["status"] == "incompatible" for o in commerce_tools.search_parts("dishwasher", "Brightwell", "BW-D999", "drain pump")),
+    )
+    check("commerce_tools.get_offer returns None for an unknown offer id", commerce_tools.get_offer("nobody:XX-1") is None)
+
+    session = commerce_tools.create_checkout_session("fixwell:BW-DP-11")
+    offer_for_session = commerce_tools.get_offer("fixwell:BW-DP-11")
+    expected_total_cents = round(offer_for_session["price_usd"] * 100) + round(offer_for_session["price_usd"] * 100 * commerce_tools.MOCK_TAX_RATE) + round(offer_for_session["shipping_usd"] * 100)
+    check(
+        "commerce_tools.create_checkout_session totals add up (price + tax + shipping) and report ready_for_payment",
+        session["status"] == "ready_for_payment" and commerce_tools.session_total_cents(session) == expected_total_cents,
+    )
+    token = commerce_tools.issue_payment_token(session)
+    check(
+        "commerce_tools.complete_checkout completes with a token scoped to the right merchant and amount",
+        commerce_tools.complete_checkout(session, token)["status"] == "completed",
+    )
+    check(
+        "commerce_tools.complete_checkout refuses a token scoped to a different merchant",
+        commerce_tools.complete_checkout(session, {**token, "merchant_id": "hubparts"})["status"] == "failed",
+    )
+    check(
+        "commerce_tools.complete_checkout refuses a token that doesn't cover the total",
+        commerce_tools.complete_checkout(session, {**token, "max_amount_cents": token["max_amount_cents"] - 1})["status"] == "failed",
+    )
+    check(
+        "commerce_tools.complete_checkout refuses an expired token",
+        commerce_tools.complete_checkout(session, {**token, "expires_at": "2000-01-01T00:00:00"})["status"] == "failed",
+    )
+
+    def _make_home(label: str) -> Home:
+        new_home = Home(address=f"{label} Commerce Test Ln", zip_code="60614", owner_name=label, email=f"{label.lower()}@example.com")
+        db.add(new_home)
+        db.commit()
+        db.refresh(new_home)
+        return new_home
+
+    def _client_for(for_home: Home) -> TestClient:
+        cookie = signer.sign(
+            base64.b64encode(json.dumps({"home_id": for_home.id, "csrf_token": TEST_CSRF_TOKEN}).encode())
+        ).decode("utf-8")
+        c = TestClient(fastapi_app)
+        c.cookies.set("session", cookie)
+        return c
+
+    commerce_home = _make_home("Cora")
+    other_commerce_home = _make_home("Otto")
+    commerce_client = _client_for(commerce_home)
+    other_commerce_client = _client_for(other_commerce_home)
+
+    check(
+        "POST /home/demo-inventory fills the home with every demo item, and pressing it twice adds nothing",
+        commerce_client.post("/home/demo-inventory", data={"csrf_token": TEST_CSRF_TOKEN}, follow_redirects=False).status_code == 303
+        and commerce_client.post("/home/demo-inventory", data={"csrf_token": TEST_CSRF_TOKEN}, follow_redirects=False).status_code == 303
+        and db.query(Equipment).filter_by(home_id=commerce_home.id).count() == len(demo_inventory.DEMO_INVENTORY),
+    )
+    verdicts = [
+        diy_triage.assess(e.category, e.name, e.model, e.notes, e.notes)["verdict"]
+        for e in db.query(Equipment).filter_by(home_id=commerce_home.id).all()
+    ]
+    check(
+        "the demo home spans every triage verdict: 8 DIY-eligible, 6 pro-only, 1 not assessed",
+        (verdicts.count("diy_ok"), verdicts.count("pro_only"), verdicts.count("not_assessed")) == (8, 6, 1),
+    )
+
+    def _demo(name: str) -> Equipment:
+        return db.query(Equipment).filter_by(home_id=commerce_home.id, name=name).one()
+
+    dishwasher = _demo("Kitchen Dishwasher")
+    pump_problem = "Water pools after every cycle; the drain pump hums but doesn't move water."
+    equipment_tool_names_now = {t.name for t in equipment_agent.build_tools(commerce_home, 1)}
+    check(
+        "assess_diy_feasibility, find_replacement_part and propose_diy_purchase are registered on the Equipment agent",
+        {"assess_diy_feasibility", "find_replacement_part", "propose_diy_purchase"} <= equipment_tool_names_now,
+    )
+    commerce_tools_by_name = {t.name: t for t in equipment_agent.build_tools(commerce_home, 1)}
+    found = execute_tool(commerce_tools_by_name["find_replacement_part"], db, commerce_home.id, {"equipment_id": dishwasher.id, "problem": pump_problem})
+    check(
+        "find_replacement_part returns confirmed-fit offers for the demo dishwasher",
+        len(found["offers"]) == 2 and found["offers"][0]["compatibility"]["status"] == "confirmed",
+    )
+    other_home_tools = {t.name: t for t in equipment_agent.build_tools(other_commerce_home, 1)}
+    check(
+        "find_replacement_part, assess_diy_feasibility and propose_diy_purchase all refuse another home's equipment",
+        "error" in execute_tool(other_home_tools["find_replacement_part"], db, other_commerce_home.id, {"equipment_id": dishwasher.id, "problem": pump_problem})
+        and "error" in execute_tool(other_home_tools["assess_diy_feasibility"], db, other_commerce_home.id, {"equipment_id": dishwasher.id, "failure_description": pump_problem})
+        and "error" in execute_tool(other_home_tools["propose_diy_purchase"], db, other_commerce_home.id, {"equipment_id": dishwasher.id, "offer_id": "fixwell:BW-DP-11", "failure_description": pump_problem, "rationale": "x"}),
+    )
+
+    proposal = execute_tool(
+        commerce_tools_by_name["propose_diy_purchase"],
+        db,
+        commerce_home.id,
+        {"equipment_id": dishwasher.id, "offer_id": found["offers"][0]["offer_id"], "failure_description": pump_problem, "rationale": "<script>alert(1)</script> cheapest confirmed fit"},
+    )
+    intent = db.get(PurchaseIntent, proposal["intent_id"])
+    check(
+        "propose_diy_purchase creates a 'proposed' intent with price and merchant copied from the catalog, and buys nothing",
+        intent is not None
+        and intent.status == "proposed"
+        and intent.total_usd == found["offers"][0]["total_usd"]
+        and intent.merchant_name == found["offers"][0]["merchant_name"]
+        and db.query(RepairRecord).filter_by(equipment_id=dishwasher.id).count() == 0
+        and intent.order is None,
+    )
+
+    def _propose(equipment, offer_id, problem=pump_problem):
+        return commerce.propose_purchase(db, commerce_home, equipment.id, offer_id, problem, "test", tick=1)
+
+    check("a duplicate proposal for the same equipment and part is refused", "error" in _propose(dishwasher, found["offers"][1]["offer_id"]))
+    check(
+        "a proposal for another home's equipment is refused",
+        "error" in commerce.propose_purchase(db, other_commerce_home, dishwasher.id, "fixwell:BW-DP-11", pump_problem, "x", tick=1),
+    )
+    check("an unknown offer id is refused", "error" in _propose(_demo("Electric Dryer"), "fixwell:NOT-A-PART", "no heat"))
+    check(
+        "a part for a different kind of equipment is refused",
+        "error" in _propose(_demo("Electric Dryer"), "hubparts:NV-EL-6", "no heat"),
+    )
+    check(
+        "a gas appliance is refused even with a part that exists for it",
+        "error" in _propose(_demo("Gas Furnace"), "fixwell:KD-TF-2", "won't ignite"),
+    )
+    check(
+        "a safety symptom already in the equipment's notes refuses a purchase even if the model's stated problem sounds harmless",
+        "error" in commerce.propose_purchase(
+            db, commerce_home, _demo("Gas Furnace").id, "fixwell:BW-DP-11", "just a quick part swap", "x", tick=1
+        ),
+    )
+    washer_no_model = Equipment(home_id=commerce_home.id, name="Mystery Dishwasher", category="dishwasher", manufacturer="Brightwell")
+    db.add(washer_no_model)
+    db.commit()
+    db.refresh(washer_no_model)
+    no_model_result = _propose(washer_no_model, "fixwell:BW-DP-11")
+    check(
+        "a part can't be proposed when the equipment record has no model number, and the refusal asks for it",
+        "error" in no_model_result and "model number" in no_model_result["error"],
+    )
+    wrong_model = Equipment(home_id=commerce_home.id, name="Other Dishwasher", category="dishwasher", manufacturer="Brightwell", model="BW-D999")
+    db.add(wrong_model)
+    db.commit()
+    db.refresh(wrong_model)
+    check("a part that isn't listed as fitting this model is refused", "error" in _propose(wrong_model, "fixwell:BW-DP-11"))
+    check(
+        "a part over the per-purchase limit is refused",
+        "error" in _propose(dishwasher, "fixwell:BW-CB-9", "display is dead, won't start any cycle"),
+    )
+
+    # -- the owner's side, over HTTP --
+    no_csrf_approve = commerce_client.post(f"/purchase/{intent.id}/approve", data={}, follow_redirects=False)
+    check("approving a purchase without a CSRF token is rejected", no_csrf_approve.status_code == 403)
+    other_home_approve = other_commerce_client.post(
+        f"/purchase/{intent.id}/approve", data={"csrf_token": TEST_CSRF_TOKEN}, follow_redirects=False
+    )
+    db.refresh(intent)
+    check(
+        "another home can't approve this home's proposed purchase",
+        other_home_approve.status_code == 303 and "error" in other_home_approve.headers["location"] and intent.status == "proposed",
+    )
+    dashboard_html = commerce_client.get("/").text
+    check(
+        "the dashboard shows the proposal with its approve button, and escapes the agent's rationale text",
+        "Needs your approval" in dashboard_html and "Approve and order" in dashboard_html and "<script>alert(1)</script>" not in dashboard_html,
+    )
+
+    # A price that changed between proposal and approval must not be charged.
+    with patch.dict(commerce_tools.LISTINGS, {("hubparts", "BW-DP-11"): {"price_usd": 99.0, "shipping_usd": 0.0, "lead_days": 5}}):
+        stale = commerce.propose_purchase(db, commerce_home, dishwasher.id, "hubparts:BW-DP-11", pump_problem, "x", tick=1)
+    # (the duplicate rule refused that second pump listing, which is itself the point)
+    check("a second listing of the same part for the same equipment is refused while one is open", "error" in stale)
+
+    approve_response = commerce_client.post(f"/purchase/{intent.id}/approve", data={"csrf_token": TEST_CSRF_TOKEN}, follow_redirects=False)
+    db.refresh(intent)
+    db.refresh(dishwasher)
+    parts_record = db.query(RepairRecord).filter_by(equipment_id=dishwasher.id).first()
+    check(
+        "approving a proposal runs the mock checkout and marks it purchased with an order",
+        approve_response.status_code == 303 and intent.status == "purchased" and intent.order is not None and intent.order["id"].startswith("ord_mock_"),
+    )
+    check(
+        "an approved purchase is recorded as parts purchased, not as a completed repair",
+        parts_record is not None
+        and parts_record.description.startswith("[Parts purchased, repair not yet confirmed]")
+        and parts_record.cost == intent.total_usd
+        and "Installation not yet confirmed" in (dishwasher.notes or ""),
+    )
+    check(
+        "approving the same purchase again does nothing",
+        commerce_client.post(f"/purchase/{intent.id}/approve", data={"csrf_token": TEST_CSRF_TOKEN}, follow_redirects=False).status_code == 303
+        and db.query(RepairRecord).filter_by(equipment_id=dishwasher.id).count() == 1,
+    )
+    check("the purchase is counted against the 30-day spend", commerce.spent_last_30_days(db, commerce_home.id) == intent.total_usd)
+
+    # Monthly cap: tighten it, then a second part that would exceed it is refused at proposal.
+    check(
+        "POST /mandate saves valid limits and rejects a per-purchase limit above the monthly one",
+        commerce_client.post("/mandate", data={"csrf_token": TEST_CSRF_TOKEN, "per_purchase_limit_usd": "50", "monthly_limit_usd": "60"}, follow_redirects=False).status_code == 303
+        and commerce.get_or_create_mandate(db, commerce_home.id).monthly_limit_usd == 60.0
+        and "error" in commerce_client.post("/mandate", data={"csrf_token": TEST_CSRF_TOKEN, "per_purchase_limit_usd": "500", "monthly_limit_usd": "60"}, follow_redirects=False).headers["location"]
+        and commerce.get_or_create_mandate(db, commerce_home.id).monthly_limit_usd == 60.0,
+    )
+    db.expire_all()
+    dryer = _demo("Electric Dryer")
+    over_monthly = commerce.propose_purchase(db, commerce_home, dryer.id, "hubparts:KD-TF-2", "no heat", "x", tick=1)
+    too_much = commerce.propose_purchase(db, commerce_home, dryer.id, "fixwell:KD-HE-3", "no heat", "x", tick=1)
+    check(
+        "a proposal that would push the last 30 days over the monthly limit is refused",
+        "error" in too_much and "monthly" in too_much["error"],
+    )
+
+    # Decline sticks.
+    if "intent_id" in over_monthly:
+        declined_intent = db.get(PurchaseIntent, over_monthly["intent_id"])
+        decline_response = commerce_client.post(f"/purchase/{declined_intent.id}/decline", data={"csrf_token": TEST_CSRF_TOKEN}, follow_redirects=False)
+        db.refresh(declined_intent)
+        check(
+            "declining marks the proposal declined, and the same part can't be re-proposed soon after",
+            decline_response.status_code == 303
+            and declined_intent.status == "declined"
+            and "error" in commerce.propose_purchase(db, commerce_home, dryer.id, "hubparts:KD-TF-2", "no heat", "x", tick=2),
+        )
+    else:
+        check("declining marks the proposal declined, and the same part can't be re-proposed soon after", False, str(over_monthly))
+
+    # Price changed after proposal: nothing is charged.
+    commerce.get_or_create_mandate(db, commerce_home.id).monthly_limit_usd = 300.0
+    commerce.get_or_create_mandate(db, commerce_home.id).per_purchase_limit_usd = 150.0
+    db.commit()
+    fridge = _demo("Kitchen Refrigerator")
+    fridge_proposal = commerce.propose_purchase(db, commerce_home, fridge.id, "fixwell:NV-WF-4", "water filter indicator red, slow ice", "x", tick=1)
+    fridge_intent = db.get(PurchaseIntent, fridge_proposal["intent_id"])
+    with patch.dict(commerce_tools.LISTINGS, {("fixwell", "NV-WF-4"): {"price_usd": 120.0, "shipping_usd": 0.0, "lead_days": 2}}):
+        ok, _msg = commerce.approve_purchase(db, commerce_home, fridge_intent)
+    db.refresh(fridge_intent)
+    check(
+        "a price that changed since the proposal fails the approval and charges nothing",
+        ok is False and fridge_intent.status == "failed" and fridge_intent.order is None and "price changed" in (fridge_intent.failure_reason or ""),
+    )
 
     # --- orchestrator no-ops cleanly when there's nothing pending ---
     empty_run_result = orchestrator.run(db, home, tick)

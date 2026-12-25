@@ -41,6 +41,17 @@ isn't always about one specific piece of equipment on file, `raise_flag`'s
 home-level signal, supplied when a specific piece of equipment is clearly
 the subject.
 
+`app/tools/commerce_tools.py` is the mocked parts marketplace behind the
+DIY-repair flow described in [agentic commerce](agentic-commerce.md):
+`search_parts`, `check_compatibility`, `create_checkout_session`,
+`issue_payment_token` and `complete_checkout`. Merchants, brands, models
+and part numbers are all invented, no network call is made and no money
+moves. The checkout session is shaped after the Agentic Commerce Protocol
+(written from public descriptions, not validated against the spec).
+`app/demo_inventory.py` is a matching synthetic house of fifteen appliances
+and devices, loadable from the dashboard, so the triage and purchasing
+logic has a realistic spread of cases to work on.
+
 ## Real (non-mocked) external tools
 
 `app/tools/real_data_tools.py` holds this codebase's first non-mocked external

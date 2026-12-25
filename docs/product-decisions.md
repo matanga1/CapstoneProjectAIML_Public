@@ -63,3 +63,4 @@ Live services can fail. Every live lookup reports whether it actually succeeded,
 - **Regional rebuild costs**, so coverage gaps reflect local construction prices.
 - **Real home valuation data**, replacing the mocked valuation engine, so the benchmark side stands on real numbers.
 - **Real accounts and sign-in**, replacing the demo's cookie-only sessions.
+- **A real agentic-commerce integration**, replacing the mocked parts marketplace: one merchant with a model-level fit feed, a delegated-payment provider, and a signed spending mandate. The design and what each partner would need to provide is in [agentic commerce](agentic-commerce.md).

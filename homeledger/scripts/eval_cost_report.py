@@ -35,7 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import eval_agents  # noqa: E402
 from eval_stability_report import build_observations, load_history  # noqa: E402
 
-_MUTATION_COVERED_AGENTS = {"Equipment agent", "Maintenance agent", "Coverage agent"}
+_MUTATION_COVERED_AGENTS = {"Equipment agent", "Maintenance agent", "Coverage agent", "Equipment agent (commerce)"}
 
 
 def _is_mutation_covered(scenario: "eval_agents.Scenario") -> bool:

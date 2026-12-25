@@ -4,6 +4,7 @@ import os
 import secrets
 import time
 from datetime import datetime, timedelta
+from urllib.parse import quote_plus
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse
@@ -26,12 +27,13 @@ from app.models import (
     LedgerFlag,
     MaintenanceTask,
     OnboardingSession,
+    PurchaseIntent,
     RepairRecord,
 )
 from app.seed import escalate_stale_flags, inject_tick_world_event
 from app.tools import mock_tools, vision_tools
 from app.utils import parse_flexible_date
-from app import storage
+from app import commerce, demo_inventory, storage
 
 UPLOADS_DIR = storage.UPLOADS_DIR
 # Any homeowner-submitted photo (Mark Addressed evidence, or a spec-plate photo
@@ -173,6 +175,15 @@ def _humanize_entry(entry: AgentLogEntry) -> str | None:
         cost = c.get("estimated_cost")
         cost_txt = f" (est. ${cost:,.0f})" if cost else ""
         return f"You reported a renovation: \"{c.get('description')}\"{cost_txt}."
+    if t == "purchase_proposed":
+        return (
+            f"Suggested a DIY fix for your {c.get('equipment_name')}: {c.get('part_name')} from "
+            f"{c.get('merchant_name')} (${c.get('total_usd', 0):,.2f}). Nothing is bought until you approve it."
+        )
+    if t == "purchase_completed":
+        return f"You approved and ordered {c.get('part_name')} from {c.get('merchant_name')} (${c.get('total_usd', 0):,.2f})."
+    if t == "purchase_declined":
+        return f"You declined the suggested {c.get('part_name')}."
     return None
 
 
@@ -249,6 +260,12 @@ def dashboard(request: Request):
         )
         engagement_profile = db.query(EngagementProfile).filter_by(home_id=home.id).first()
         insurance_policy = db.query(InsurancePolicy).filter_by(home_id=home.id).first()
+        purchase_intents = (
+            db.query(PurchaseIntent).filter_by(home_id=home.id).order_by(PurchaseIntent.id.desc()).limit(10).all()
+        )
+        mandate = commerce.get_or_create_mandate(db, home.id)
+        spent_30d = commerce.spent_last_30_days(db, home.id)
+        equipment_names = {e.id: e.name for e in equipment}
         agent_log = (
             db.query(AgentLogEntry).filter_by(home_id=home.id).order_by(AgentLogEntry.created_at.desc()).limit(150).all()
         )
@@ -320,6 +337,10 @@ def dashboard(request: Request):
                 "homeowner_feed": homeowner_feed,
                 "latest_tick_timing": latest_tick_timing.content if latest_tick_timing else None,
                 "tick_in_progress": tick_in_progress,
+                "purchase_intents": purchase_intents,
+                "mandate": mandate,
+                "spent_30d": spent_30d,
+                "equipment_names": equipment_names,
                 "tax_appeal": tax_appeal_entry.content if tax_appeal_entry else None,
                 "appeal_started": appeal_started,
                 "error": request.query_params.get("error"),
@@ -784,6 +805,95 @@ def report_renovation(request: Request, description: str = Form(...), estimated_
             )
         )
         db.commit()
+        return RedirectResponse("/", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/purchase/{intent_id}/approve", dependencies=[Depends(verify_csrf)])
+def approve_purchase_route(request: Request, intent_id: int):
+    """The owner's approval of a proposed DIY purchase -- the only path that
+    runs a checkout. Scoped to the session's home like every other route
+    that touches a record by id."""
+    home_id = request.session.get("home_id")
+    if not home_id:
+        return RedirectResponse("/onboarding", status_code=303)
+    db = SessionLocal()
+    try:
+        home = db.get(Home, home_id)
+        intent = db.get(PurchaseIntent, intent_id)
+        if home is None or intent is None or intent.home_id != home_id:
+            return RedirectResponse("/?error=No+purchase+with+that+id+for+this+home", status_code=303)
+        ok, message = commerce.approve_purchase(db, home, intent)
+        if not ok:
+            return RedirectResponse(f"/?error={quote_plus(message)}", status_code=303)
+        return RedirectResponse("/", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/purchase/{intent_id}/decline", dependencies=[Depends(verify_csrf)])
+def decline_purchase_route(request: Request, intent_id: int):
+    home_id = request.session.get("home_id")
+    if not home_id:
+        return RedirectResponse("/onboarding", status_code=303)
+    db = SessionLocal()
+    try:
+        home = db.get(Home, home_id)
+        intent = db.get(PurchaseIntent, intent_id)
+        if home is None or intent is None or intent.home_id != home_id:
+            return RedirectResponse("/?error=No+purchase+with+that+id+for+this+home", status_code=303)
+        ok, message = commerce.decline_purchase(db, home, intent)
+        if not ok:
+            return RedirectResponse(f"/?error={quote_plus(message)}", status_code=303)
+        return RedirectResponse("/", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/mandate", dependencies=[Depends(verify_csrf)])
+def update_mandate(request: Request, per_purchase_limit_usd: str = Form(...), monthly_limit_usd: str = Form(...)):
+    """Lets the owner set how much an agent may propose spending. Bounded
+    on purpose: a typo shouldn't be able to set a limit in the millions."""
+    home_id = request.session.get("home_id")
+    if not home_id:
+        return RedirectResponse("/onboarding", status_code=303)
+    try:
+        per_purchase = float(per_purchase_limit_usd.replace(",", "").replace("$", ""))
+        monthly = float(monthly_limit_usd.replace(",", "").replace("$", ""))
+    except ValueError:
+        return RedirectResponse("/?error=Spending+limits+must+be+numbers", status_code=303)
+    if not (0 <= per_purchase <= 2000) or not (0 <= monthly <= 5000) or per_purchase > monthly:
+        return RedirectResponse(
+            "/?error=Limits+must+be+between+0+and+2000+per+purchase+and+5000+per+month,+with+the+per-purchase+limit+no+higher+than+the+monthly+one",
+            status_code=303,
+        )
+    db = SessionLocal()
+    try:
+        mandate = commerce.get_or_create_mandate(db, home_id)
+        mandate.per_purchase_limit_usd = per_purchase
+        mandate.monthly_limit_usd = monthly
+        db.add(mandate)
+        db.commit()
+        return RedirectResponse("/", status_code=303)
+    finally:
+        db.close()
+
+
+@app.post("/home/demo-inventory", dependencies=[Depends(verify_csrf)])
+def load_demo_inventory_route(request: Request):
+    """Fills the home with a synthetic set of appliances and devices (see
+    app/demo_inventory.py) -- every brand and model in it is invented."""
+    home_id = request.session.get("home_id")
+    if not home_id:
+        return RedirectResponse("/onboarding", status_code=303)
+    db = SessionLocal()
+    try:
+        home = db.get(Home, home_id)
+        if home is None:
+            request.session.pop("home_id", None)
+            return RedirectResponse("/onboarding", status_code=303)
+        demo_inventory.load_demo_inventory(db, home)
         return RedirectResponse("/", status_code=303)
     finally:
         db.close()
