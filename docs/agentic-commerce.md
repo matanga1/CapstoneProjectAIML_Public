@@ -27,10 +27,10 @@ Most shopping agents start from a vague request ("find me a dishwasher pump") an
 | 2 | Triage: is this safe for the owner to do themselves? | `assess_diy_feasibility`, backed by a rules table | Built |
 | 3 | Find a part and check it fits this exact model | `find_replacement_part` | Built (mock catalog) |
 | 4 | Propose a purchase with price, merchant, fit and a short how-to | `propose_diy_purchase` | Built |
-| 5 | Owner reviews and approves or declines | Dashboard card, `/purchase/{id}/approve` | Built |
+| 5 | Owner reviews and approves or declines, on a decision card that shows why it's safe, why this part, the saving against a pro repair and the other options weighed (see [UX decisions](ux-decisions.md)) | Dashboard card, `/purchase/{id}/approve` | Built |
 | 6 | Create a checkout session, issue a scoped payment token, complete the order | `commerce_tools` (mock) | Built (mock) |
 | 7 | Write back: a repair record labeled "parts purchased, repair not yet confirmed", an equipment note, an audit entry | Approval route | Built |
-| 8 | Owner confirms the fix with a photo, which resolves the flag | Existing Mark Addressed flow | Existing |
+| 8 | Owner confirms the part is installed and working, which records the completed repair and resolves the linked flag. The same part isn't proposed again for 180 days | "I installed it and it works", `/purchase/{id}/installed` | Built |
 
 ## The one rule: the agent proposes, the owner decides
 

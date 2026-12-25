@@ -18,7 +18,7 @@ from app.models import (
 from app.tools import mock_tools
 
 # Per product review: there's no cron/scheduler driving ticks yet (a tick
-# only advances when someone clicks "Run Next Tick"), but the intended
+# only advances when someone clicks "Advance one day"), but the intended
 # production cadence is 1 tick = 1 day. At that cadence, 2 ticks means a
 # flag escalates to urgent after 2 days unresolved. Revisit this number if
 # the real cadence ends up being something other than daily.

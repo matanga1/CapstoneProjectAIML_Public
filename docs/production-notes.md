@@ -71,7 +71,7 @@ demo." Fixed in code:
   Makes the "1 tick = 1 day" assumption behind the flag-staleness
   threshold (see the business-rule review below) actually true in
   production, instead of ticks only ever advancing when someone clicks
-  "Run Next Tick."
+  "Advance one day."
 
 Flagged, but deliberately **not** fixed here -- each needs a real
 provisioned account/credential, not just a code change (the code above is already written to
@@ -101,7 +101,7 @@ happened to leave it:
   at 2, now explicitly documented against a decided production cadence:
   **1 tick = 1 day**, made real by `POST /internal/tick-all` and
   `.github/workflows/daily-tick.yml` (see [Hosting the demo](hosting.md)) --
-  a tick also still advances manually via "Run Next Tick" or
+  a tick also still advances manually via "Advance one day" or
   `POST /tick` for testing. At daily cadence, an unresolved flag
   escalates to urgent after 2 days.
 - **IoT sensor risk tiers** (`mock_tools.py`'s `get_electrical_risk_reading`,

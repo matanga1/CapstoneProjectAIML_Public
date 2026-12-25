@@ -1467,6 +1467,33 @@ def main():
         c.cookies.set("session", cookie)
         return c
 
+    # --- first-run entry points: the intro and the no-chat sample home ---
+    fresh_cookie = signer.sign(base64.b64encode(json.dumps({"csrf_token": TEST_CSRF_TOKEN}).encode())).decode("utf-8")
+    first_visit = TestClient(fastapi_app)
+    first_visit.cookies.set("session", fresh_cookie)
+    onboarding_html = first_visit.get("/onboarding").text
+    check(
+        "the onboarding page explains what happens next and offers a sample home",
+        "Let's start your home's record" in onboarding_html and "Explore a sample home" in onboarding_html,
+    )
+    homes_before = db.query(Home).count()
+    check(
+        "creating the sample home without a CSRF token is rejected and creates nothing",
+        first_visit.post("/onboarding/sample-home", data={}, follow_redirects=False).status_code == 403
+        and db.query(Home).count() == homes_before,
+    )
+    sample_response = first_visit.post("/onboarding/sample-home", data={"csrf_token": TEST_CSRF_TOKEN}, follow_redirects=False)
+    db.expire_all()
+    sample_home = db.query(Home).order_by(Home.id.desc()).first()
+    check(
+        "the sample home is created with the full synthetic inventory and signs the visitor in, with no model call",
+        sample_response.status_code == 303
+        and db.query(Home).count() == homes_before + 1
+        and "sample home" in sample_home.address
+        and db.query(Equipment).filter_by(home_id=sample_home.id).count() == len(demo_inventory.DEMO_INVENTORY)
+        and "Start here" in first_visit.get("/").text,
+    )
+
     commerce_home = _make_home("Cora")
     other_commerce_home = _make_home("Otto")
     commerce_client = _client_for(commerce_home)
@@ -1584,7 +1611,31 @@ def main():
     dashboard_html = commerce_client.get("/").text
     check(
         "the dashboard shows the proposal with its approve button, and escapes the agent's rationale text",
-        "Needs your approval" in dashboard_html and "Approve and order" in dashboard_html and "<script>alert(1)</script>" not in dashboard_html,
+        "Order for $" in dashboard_html and "Not now" in dashboard_html and "<script>alert(1)</script>" not in dashboard_html,
+    )
+    check(
+        "the decision card leads with why it's safe, shows the pro-cost comparison and the other options weighed",
+        "Why this is safe to do yourself" in dashboard_html
+        and "less than a typical pro repair" in dashboard_html
+        and "Other options I weighed" in dashboard_html
+        and "Mocked merchant and payment" in dashboard_html,
+    )
+    check(
+        "the homeowner equipment list labels each item as fixable at home or a pro job",
+        "Fixable at home" in dashboard_html and "Pro job" in dashboard_html,
+    )
+    check(
+        "the dashboard speaks in days, not ticks (button, nav)",
+        "Advance one day" in dashboard_html and ("Run Next" + " Tick") not in dashboard_html and ">Day " in dashboard_html,
+    )
+    view = commerce.decision_view(intent, dishwasher)
+    expected_low = round(150 - intent.total_usd)
+    check(
+        "decision_view computes savings and alternatives on the server from the catalog",
+        view["savings"] is not None
+        and view["savings"]["save_low"] == expected_low
+        and any(a["kind"] == "same_part" for a in view["alternatives"])
+        and view["arrives_in_days"] == view["offer"]["lead_days"],
     )
 
     # A price that changed between proposal and approval must not be charged.
@@ -1614,6 +1665,58 @@ def main():
         and db.query(RepairRecord).filter_by(equipment_id=dishwasher.id).count() == 1,
     )
     check("the purchase is counted against the 30-day spend", commerce.spent_last_30_days(db, commerce_home.id) == intent.total_usd)
+
+    # Closing the loop: an order is not a fix.
+    purchased_html = commerce_client.get("/").text
+    check("an ordered part shows 'I installed it and it works' on the dashboard", "I installed it and it works" in purchased_html)
+    linked_flag = LedgerFlag(
+        home_id=commerce_home.id,
+        equipment_id=dishwasher.id,
+        source_agent="equipment_agent",
+        severity=FlagSeverity.warning,
+        status=FlagStatus.open,
+        title="Dishwasher not draining",
+    )
+    db.add(linked_flag)
+    db.commit()
+    intent.flag_id = linked_flag.id
+    db.add(intent)
+    db.commit()
+    check(
+        "marking installed without a CSRF token is rejected",
+        commerce_client.post(f"/purchase/{intent.id}/installed", data={}, follow_redirects=False).status_code == 403,
+    )
+    other_home_installed = other_commerce_client.post(
+        f"/purchase/{intent.id}/installed", data={"csrf_token": TEST_CSRF_TOKEN}, follow_redirects=False
+    )
+    db.refresh(intent)
+    check(
+        "another home can't mark this home's purchase installed",
+        "error" in other_home_installed.headers["location"] and intent.status == "purchased",
+    )
+    installed_response = commerce_client.post(
+        f"/purchase/{intent.id}/installed", data={"csrf_token": TEST_CSRF_TOKEN}, follow_redirects=False
+    )
+    db.refresh(intent)
+    db.refresh(linked_flag)
+    check(
+        "marking installed records the completed repair and resolves the linked flag",
+        installed_response.status_code == 303
+        and intent.status == "installed"
+        and linked_flag.status == FlagStatus.resolved
+        and db.query(RepairRecord).filter(RepairRecord.equipment_id == dishwasher.id, RepairRecord.description.like("DIY repair completed%")).count() == 1,
+    )
+    check(
+        "an installed part still counts against the 30-day spend",
+        commerce.spent_last_30_days(db, commerce_home.id) == intent.total_usd,
+    )
+    check(
+        "marking the same purchase installed twice does nothing more",
+        "error" in commerce_client.post(f"/purchase/{intent.id}/installed", data={"csrf_token": TEST_CSRF_TOKEN}, follow_redirects=False).headers["location"]
+        and db.query(RepairRecord).filter_by(equipment_id=dishwasher.id).count() == 2,
+    )
+    repeat = commerce.propose_purchase(db, commerce_home, dishwasher.id, "fixwell:BW-DP-11", pump_problem, "x", tick=2)
+    check("the same part isn't proposed again right after it was installed", "error" in repeat and "installed" in repeat["error"])
 
     # Monthly cap: tighten it, then a second part that would exceed it is refused at proposal.
     check(

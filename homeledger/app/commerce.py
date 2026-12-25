@@ -17,12 +17,16 @@ from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 
 from app.data import diy_triage
-from app.models import AgentLogEntry, Equipment, Home, Mandate, PurchaseIntent, RepairRecord
+from app.models import AgentLogEntry, Equipment, FlagStatus, Home, LedgerFlag, Mandate, PurchaseIntent, RepairRecord
 from app.tools import commerce_tools
 
 OPEN_OR_BOUGHT = ("proposed", "purchased")
+# "installed" is the owner confirming the part went in. It still counts as
+# money spent, and it blocks a repeat proposal of the same part for a while.
+SPENT_STATUSES = ("purchased", "installed")
 MONTHLY_WINDOW_DAYS = 30
 DECLINE_COOLDOWN_DAYS = 30
+INSTALLED_COOLDOWN_DAYS = 180
 
 
 def get_or_create_mandate(db: Session, home_id: int) -> Mandate:
@@ -39,7 +43,7 @@ def spent_last_30_days(db: Session, home_id: int) -> float:
     cutoff = datetime.utcnow() - timedelta(days=MONTHLY_WINDOW_DAYS)
     rows = (
         db.query(PurchaseIntent)
-        .filter(PurchaseIntent.home_id == home_id, PurchaseIntent.status == "purchased", PurchaseIntent.decided_at >= cutoff)
+        .filter(PurchaseIntent.home_id == home_id, PurchaseIntent.status.in_(SPENT_STATUSES), PurchaseIntent.decided_at >= cutoff)
         .all()
     )
     return round(sum(r.total_usd for r in rows), 2)
@@ -115,6 +119,16 @@ def propose_purchase(
     if recently_declined is not None:
         return {
             "error": f"The owner declined {offer['part_number']} for this equipment recently (intent {recently_declined.id}). Don't propose it again."
+        }
+
+    recently_installed = same_part.filter(
+        PurchaseIntent.status == "installed",
+        PurchaseIntent.decided_at >= datetime.utcnow() - timedelta(days=INSTALLED_COOLDOWN_DAYS),
+    ).first()
+    if recently_installed is not None:
+        return {
+            "error": f"The owner installed {offer['part_number']} on this equipment recently (intent {recently_installed.id}). "
+            "Don't propose it again; if the problem is back, suggest a professional."
         }
 
     # 5. The owner's spending limits.
@@ -271,3 +285,121 @@ def decline_purchase(db: Session, home: Home, intent: PurchaseIntent) -> tuple[b
     )
     db.commit()
     return True, "Declined."
+
+
+def mark_installed(db: Session, home: Home, intent: PurchaseIntent) -> tuple[bool, str]:
+    """The owner saying the part is in and working. This is what closes a DIY
+    repair: buying a part is not a fix, so the flag stays open and the
+    repair stays labeled "not yet confirmed" until this runs. It's a
+    first-party owner action like Mark Addressed, so it resolves the linked
+    flag directly."""
+    if intent.home_id != home.id:
+        return False, "No purchase with that id for this home."
+    if intent.status != "purchased":
+        return False, f"That purchase is {intent.status}, so it can't be marked installed."
+
+    now = datetime.utcnow()
+    intent.status = "installed"
+    db.add(intent)
+
+    equipment = db.get(Equipment, intent.equipment_id)
+    if equipment is not None:
+        db.add(
+            RepairRecord(
+                equipment_id=equipment.id,
+                date=now,
+                description=f"DIY repair completed: installed replacement {intent.part_name} ({intent.part_number}).",
+                cost=None,
+                contractor="Homeowner (DIY)",
+            )
+        )
+        equipment.notes = (equipment.notes or "") + (
+            f"\n[Tick {home.current_tick}] Homeowner confirmed the replacement {intent.part_name} is installed."
+        )
+        db.add(equipment)
+
+    flag = db.get(LedgerFlag, intent.flag_id) if intent.flag_id else None
+    if flag is not None and flag.home_id == home.id and flag.status == FlagStatus.open:
+        flag.status = FlagStatus.resolved
+        flag.resolved_at = now
+        db.add(flag)
+
+    db.add(
+        AgentLogEntry(
+            home_id=home.id,
+            agent_name="homeowner",
+            tick=home.current_tick,
+            entry_type="purchase_installed",
+            content={"part_name": intent.part_name, "flag_resolved": bool(flag is not None and flag.status == FlagStatus.resolved)},
+        )
+    )
+    db.commit()
+    return True, f"Marked the {intent.part_name} as installed."
+
+
+def decision_view(intent: PurchaseIntent, equipment: Equipment | None) -> dict:
+    """Everything the owner needs to decide, computed on the server from the
+    catalog and the equipment record. None of it comes from the model's
+    words: the alternatives, the savings and the delivery estimate are
+    derived here, so a card can't claim something the data doesn't say."""
+    offer = commerce_tools.get_offer(intent.offer_id)
+    view: dict = {"offer": offer, "alternatives": [], "savings": None, "arrives_in_days": None}
+    if offer is None:
+        return view
+
+    view["arrives_in_days"] = offer["lead_days"]
+
+    pro = offer.get("pro_repair_usd")
+    if pro:
+        low, high = pro
+        save_low, save_high = round(low - intent.total_usd), round(high - intent.total_usd)
+        if save_low > 0:
+            view["savings"] = {"pro_low": low, "pro_high": high, "save_low": save_low, "save_high": save_high}
+
+    if equipment is None:
+        return view
+
+    found = commerce_tools.search_parts(
+        diy_triage.normalize_category(equipment.category), equipment.manufacturer, equipment.model, intent.problem or ""
+    )
+    ruled_out = 0
+    for alt in found:
+        if alt["offer_id"] == intent.offer_id:
+            continue
+        status = alt["compatibility"]["status"]
+        money = f"${alt['total_usd']:,.2f}"
+        if status == "incompatible":
+            if ruled_out >= 2:
+                continue
+            ruled_out += 1
+            view["alternatives"].append(
+                {"kind": "ruled_out", "title": f"{alt['name']} from {alt['merchant_name']}", "detail": f"Ruled out: {alt['compatibility']['detail']}"}
+            )
+        elif status == "unknown_model":
+            view["alternatives"].append(
+                {"kind": "unverified", "title": f"{alt['name']} from {alt['merchant_name']}", "detail": "Not offered: fit can't be confirmed without a model number."}
+            )
+        elif alt["part_number"] == intent.part_number:
+            cheaper = alt["total_usd"] < intent.total_usd - 0.005
+            faster = alt["lead_days"] < offer["lead_days"]
+            if cheaper and not faster:
+                detail = f"Same part for {money} total, ${intent.total_usd - alt['total_usd']:,.2f} less, but it arrives in {alt['lead_days']} days instead of {offer['lead_days']}."
+            elif faster and not cheaper:
+                detail = f"Same part for {money} total, arriving in {alt['lead_days']} days instead of {offer['lead_days']}, for ${alt['total_usd'] - intent.total_usd:,.2f} more."
+            elif cheaper and faster:
+                detail = f"Same part for {money} total and faster, which is better on both counts."
+            else:
+                detail = f"Same part for {money} total, arriving in {alt['lead_days']} days."
+            view["alternatives"].append({"kind": "same_part", "title": f"{alt['merchant_name']}", "detail": detail})
+        else:
+            harder = alt["minutes"] > offer["minutes"] or alt["difficulty"] != offer["difficulty"]
+            costlier = alt["total_usd"] > intent.total_usd
+            if harder and costlier:
+                detail = (
+                    f"Also matches this symptom, but it costs more ({money}) and is more work "
+                    f"(about {alt['minutes']} minutes, {alt['difficulty']}). A sensible second step if this part doesn't fix it."
+                )
+            else:
+                detail = f"Also matches this symptom: {money}, about {alt['minutes']} minutes ({alt['difficulty']})."
+            view["alternatives"].append({"kind": "other_part", "title": f"{alt['name']} from {alt['merchant_name']}", "detail": detail})
+    return view

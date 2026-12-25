@@ -44,18 +44,21 @@ PRO_ONLY_CATEGORIES: dict[str, str] = {
 # difficulty comes from the catalog.
 DIY_OK: dict[str, dict] = {
     "dishwasher": {
+        "why_ok": "The parts are modular and the repair is easy to undo. There's no gas involved, and both power and water can be shut off.",
         "typical_minutes": 60,
         "tools": ["screwdriver set", "pliers", "towels"],
         "cautions": ["Turn off power at the breaker and shut off the water supply first."],
         "electric_only": False,
     },
     "washing_machine": {
+        "why_ok": "The parts are modular and easy to swap. There's no gas involved, and both power and water can be shut off.",
         "typical_minutes": 75,
         "tools": ["screwdriver set", "pliers", "bucket", "towels"],
         "cautions": ["Unplug the machine and shut off both water valves first."],
         "electric_only": False,
     },
     "refrigerator": {
+        "why_ok": 'This is a part outside the sealed system, like a filter, gasket or fan, which is safe to swap. The sealed refrigerant side is never a DIY job.',
         "typical_minutes": 20,
         "tools": ["screwdriver set"],
         "cautions": [
@@ -65,30 +68,35 @@ DIY_OK: dict[str, dict] = {
         "electric_only": False,
     },
     "garbage_disposal": {
+        "why_ok": "A disposal is a self-contained unit with simple parts, and it's easy to isolate at the breaker.",
         "typical_minutes": 45,
         "tools": ["screwdriver set", "allen key", "bucket"],
         "cautions": ["Turn off power at the breaker. Never put a hand in the disposal, even when it's off."],
         "electric_only": False,
     },
     "dryer": {
+        "why_ok": "An electric dryer's heating parts swap out with basic tools once it's unplugged. Gas dryers are excluded.",
         "typical_minutes": 45,
         "tools": ["nut driver set", "multimeter", "screwdriver set"],
         "cautions": ["Unplug the dryer first.", "Electric dryers only. Gas dryers are not a DIY job."],
         "electric_only": True,
     },
     "range": {
+        "why_ok": 'Electric range elements plug in and swap with a screwdriver once the breaker is off. Gas ranges are excluded.',
         "typical_minutes": 30,
         "tools": ["screwdriver set"],
         "cautions": ["Turn off the range at the breaker first.", "Electric ranges only. Gas ranges are not a DIY job."],
         "electric_only": True,
     },
     "thermostat": {
+        "why_ok": 'Thermostats are low voltage and swap simply once power to the system is off.',
         "typical_minutes": 30,
         "tools": ["screwdriver set"],
         "cautions": ["Turn off power to the heating and cooling system at the breaker first."],
         "electric_only": False,
     },
     "smoke_detector": {
+        "why_ok": 'Replacing an alarm is a simple swap with a clear self-test afterward.',
         "typical_minutes": 20,
         "tools": ["screwdriver set", "step ladder"],
         "cautions": ["Turn off the circuit for hardwired units. Test the new unit when done."],
@@ -208,7 +216,7 @@ def assess(
 
     return {
         "verdict": "diy_ok",
-        "reason": f"{key.replace('_', ' ').capitalize()} repairs of this kind are in the DIY-eligible list.",
+        "reason": rule["why_ok"] + " Nothing in the notes or the problem description points to a hazard.",
         "blockers": [],
         "cautions": list(rule["cautions"]),
         "typical_minutes": rule["typical_minutes"],

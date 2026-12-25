@@ -34,6 +34,7 @@ from app.seed import escalate_stale_flags, inject_tick_world_event
 from app.tools import mock_tools, vision_tools
 from app.utils import parse_flexible_date
 from app import commerce, demo_inventory, storage
+from app.data import diy_triage
 
 UPLOADS_DIR = storage.UPLOADS_DIR
 # Any homeowner-submitted photo (Mark Addressed evidence, or a spec-plate photo
@@ -184,6 +185,8 @@ def _humanize_entry(entry: AgentLogEntry) -> str | None:
         return f"You approved and ordered {c.get('part_name')} from {c.get('merchant_name')} (${c.get('total_usd', 0):,.2f})."
     if t == "purchase_declined":
         return f"You declined the suggested {c.get('part_name')}."
+    if t == "purchase_installed":
+        return f"You confirmed the {c.get('part_name')} is installed." + (" That issue is closed." if c.get("flag_resolved") else "")
     return None
 
 
@@ -266,6 +269,17 @@ def dashboard(request: Request):
         mandate = commerce.get_or_create_mandate(db, home.id)
         spent_30d = commerce.spent_last_30_days(db, home.id)
         equipment_names = {e.id: e.name for e in equipment}
+        equipment_by_id = {e.id: e for e in equipment}
+        # The decision card is computed server-side from the catalog, so it
+        # can only say what the data says (see commerce.decision_view).
+        purchase_views = {
+            pi.id: commerce.decision_view(pi, equipment_by_id.get(pi.equipment_id))
+            for pi in purchase_intents
+            if pi.status in ("proposed", "purchased")
+        }
+        equipment_triage = {
+            e.id: diy_triage.assess(e.category, e.name, e.model, e.notes, None)["verdict"] for e in equipment
+        }
         agent_log = (
             db.query(AgentLogEntry).filter_by(home_id=home.id).order_by(AgentLogEntry.created_at.desc()).limit(150).all()
         )
@@ -341,6 +355,8 @@ def dashboard(request: Request):
                 "mandate": mandate,
                 "spent_30d": spent_30d,
                 "equipment_names": equipment_names,
+                "purchase_views": purchase_views,
+                "equipment_triage": equipment_triage,
                 "tax_appeal": tax_appeal_entry.content if tax_appeal_entry else None,
                 "appeal_started": appeal_started,
                 "error": request.query_params.get("error"),
@@ -490,7 +506,7 @@ def run_tick(request: Request, background_tasks: BackgroundTasks):
 def run_tick_all(request: Request, background_tasks: BackgroundTasks):
     """Advances every home's tick by one, for a scheduler (see
     .github/workflows/daily-tick.yml) to call once a day rather than
-    relying on someone clicking "Run Next Tick" -- the product decision
+    relying on someone clicking "Advance one day" -- the product decision
     behind STALE_AFTER_TICKS and the rest of the tick-based business
     rules (see docs/production-notes.md) assumes 1 tick
     = 1 day in production, which only holds if something actually ticks
@@ -851,6 +867,27 @@ def decline_purchase_route(request: Request, intent_id: int):
         db.close()
 
 
+@app.post("/purchase/{intent_id}/installed", dependencies=[Depends(verify_csrf)])
+def installed_purchase_route(request: Request, intent_id: int):
+    """The owner confirming the part is in. Buying a part is not a fix, so
+    this is the step that closes the repair and its flag."""
+    home_id = request.session.get("home_id")
+    if not home_id:
+        return RedirectResponse("/onboarding", status_code=303)
+    db = SessionLocal()
+    try:
+        home = db.get(Home, home_id)
+        intent = db.get(PurchaseIntent, intent_id)
+        if home is None or intent is None or intent.home_id != home_id:
+            return RedirectResponse("/?error=No+purchase+with+that+id+for+this+home", status_code=303)
+        ok, message = commerce.mark_installed(db, home, intent)
+        if not ok:
+            return RedirectResponse(f"/?error={quote_plus(message)}", status_code=303)
+        return RedirectResponse("/", status_code=303)
+    finally:
+        db.close()
+
+
 @app.post("/mandate", dependencies=[Depends(verify_csrf)])
 def update_mandate(request: Request, per_purchase_limit_usd: str = Form(...), monthly_limit_usd: str = Form(...)):
     """Lets the owner set how much an agent may propose spending. Bounded
@@ -1163,6 +1200,31 @@ def onboarding_start(request: Request):
                 "error": error or request.query_params.get("error"),
             },
         )
+    finally:
+        db.close()
+
+
+@app.post("/onboarding/sample-home", dependencies=[Depends(verify_csrf)])
+def onboarding_sample_home(request: Request):
+    """A way in that skips the chat: creates a clearly-labeled sample home
+    filled with synthetic appliances, so someone looking around can see the
+    product without answering questions first. No model call is made here."""
+    db = SessionLocal()
+    try:
+        home = Home(
+            address="12 Maple Court (sample home)",
+            zip_code="60614",
+            owner_name="Sample Owner",
+            estimated_value=410000,
+            last_valuation_note="Sample figure for the demo home.",
+        )
+        db.add(home)
+        db.commit()
+        db.refresh(home)
+        demo_inventory.load_demo_inventory(db, home)
+        request.session.pop("onboarding_token", None)
+        request.session["home_id"] = home.id
+        return RedirectResponse("/", status_code=303)
     finally:
         db.close()
 

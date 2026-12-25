@@ -36,7 +36,7 @@ Visit `http://127.0.0.1:8000/` -- a new visitor is redirected to
 `/onboarding` to chat with the Onboarding agent and set up their home. Once
 onboarding finishes, `/` shows the dashboard: the ledger view (equipment,
 insurance policy, flags, maintenance tasks, repair history, engagement
-profile) plus a full agent activity feed and a **Run Next Tick** button.
+profile) plus a full agent activity feed and an **Advance one day** button.
 Each tick runs the Equipment agent, then the Maintenance agent, then the
 Coverage agent, then the Orchestrator, in order, against the shared ledger --
 each a real, multi-turn Claude conversation, so tick latency is dominated by

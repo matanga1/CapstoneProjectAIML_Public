@@ -10,7 +10,7 @@
 <body>
   <nav class="navbar">
     <span class="navbar-brand">HomeLedger</span>
-    <span class="navbar-text">Tick {{ home.current_tick }}</span>
+    <span class="navbar-text">Day {{ home.current_tick }}</span>
   </nav>
 
   <div class="container">
@@ -18,7 +18,7 @@
     <div class="alert alert-danger">{{ error }}</div>
     {% endif %}
     {% if tick_in_progress %}
-    <div class="alert alert-info">Tick {{ home.current_tick }} is still running in the background (four agents, real Claude calls) -- this page will refresh automatically.</div>
+    <div class="alert alert-info">The agents are still working through day {{ home.current_tick }} in the background (four agents, real Claude calls). This page refreshes by itself.</div>
     {% endif %}
 
     <div class="page-header">
@@ -30,16 +30,16 @@
         <div class="page-header-actions">
           <form action="/tick" method="post">
             <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
-            <button type="submit" class="btn btn-primary">Run Next Tick</button>
+            <button type="submit" class="btn btn-primary">Advance one day</button>
           </form>
-          <form action="/reset" method="post" onsubmit="return confirm('Reset the demo story back to tick 0? This clears flags, tasks, repair history, and the agent log for this home -- equipment and the insurance policy stay.');">
+          <form action="/reset" method="post" onsubmit="return confirm('Reset the demo story back to day 0? This clears flags, tasks, repair history, and the agent log for this home -- equipment and the insurance policy stay.');">
             <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
             <button type="submit" class="btn btn-secondary">Reset Demo</button>
           </form>
         </div>
         {% if latest_tick_timing %}
         <div class="tick-timing-note text-muted small">
-          Last tick: <strong>{{ "%.1f"|format(latest_tick_timing.total_seconds) }}s</strong>
+          Last day's run: <strong>{{ "%.1f"|format(latest_tick_timing.total_seconds) }}s</strong>
           (equipment {{ "%.1f"|format(latest_tick_timing.equipment_seconds) }}s &middot;
           maintenance {{ "%.1f"|format(latest_tick_timing.maintenance_seconds) }}s &middot;
           coverage {{ "%.1f"|format(latest_tick_timing.coverage_seconds) }}s &middot;
@@ -75,9 +75,70 @@
       </div>
     </div>
 
-    {% if escalated_flags or (tax_appeal and tax_appeal.appeal_recommended and not appeal_started) %}
+    {% set open_intents = purchase_intents | selectattr("status", "equalto", "proposed") | list %}
+    {% if open_intents or escalated_flags or (tax_appeal and tax_appeal.appeal_recommended and not appeal_started) %}
     <div class="attention-section">
       <h2>Needs Attention</h2>
+      {% for pi in open_intents %}
+      {% set pv = purchase_views.get(pi.id) %}
+      {% set da = pi.diy_assessment or {} %}
+      <div class="decision-card">
+        <div class="decision-eyebrow">Fix it yourself &middot; {{ equipment_names.get(pi.equipment_id, "equipment") }}</div>
+        <h3 class="decision-title">{{ pi.part_name }}, {{ "${:,.2f}".format(pi.total_usd) }}</h3>
+        {% if pi.problem %}<p class="decision-problem">What's wrong: {{ pi.problem }}</p>{% endif %}
+        {% if pi.rationale %}<p class="decision-why">{{ pi.rationale }}</p>{% endif %}
+
+        <div class="decision-grid">
+          <div class="decision-block">
+            <h4>Why this is safe to do yourself</h4>
+            <p>{{ da.reason or "This kind of repair is reasonable for a homeowner." }}</p>
+            {% for caution in da.cautions or [] %}<p class="decision-caution">{{ caution }}</p>{% endfor %}
+          </div>
+          <div class="decision-block">
+            <h4>Why this part</h4>
+            <p>{{ pi.compatibility.detail if pi.compatibility else "Fit checked against your model." }}</p>
+            <p class="text-muted">{{ pi.merchant_name }}: part ${{ "{:,.2f}".format(pi.price_usd) }}{% if pi.shipping_usd %} + shipping ${{ "{:,.2f}".format(pi.shipping_usd) }}{% else %}, free shipping{% endif %}{% if pv and pv.arrives_in_days is not none %}, arrives in about {{ pv.arrives_in_days }} days{% endif %}.</p>
+          </div>
+          <div class="decision-block">
+            <h4>What it saves</h4>
+            {% if pv and pv.savings %}
+            <p><strong>${{ "{:,}".format(pv.savings.save_low) }} to ${{ "{:,}".format(pv.savings.save_high) }}</strong> less than a typical pro repair (about ${{ "{:,}".format(pv.savings.pro_low) }} to ${{ "{:,}".format(pv.savings.pro_high) }}).</p>
+            <p class="text-muted">A rough estimate, not a quote.</p>
+            {% else %}
+            <p class="text-muted">No pro-cost comparison for this one.</p>
+            {% endif %}
+          </div>
+          <div class="decision-block">
+            <h4>What it takes</h4>
+            <p>About {{ da.part_minutes or da.typical_minutes }} minutes, {{ da.part_difficulty or "easy" }}.</p>
+            {% if da.tools %}<p class="text-muted">Tools: {{ da.tools | join(", ") }}.</p>{% endif %}
+          </div>
+        </div>
+
+        {% if pv and pv.alternatives %}
+        <details class="decision-alternatives">
+          <summary>Other options I weighed ({{ pv.alternatives | length }})</summary>
+          <ul>
+            {% for alt in pv.alternatives %}
+            <li><strong>{{ alt.title }}.</strong> {{ alt.detail }}</li>
+            {% endfor %}
+          </ul>
+        </details>
+        {% endif %}
+
+        <div class="decision-actions">
+          <form action="/purchase/{{ pi.id }}/approve" method="post">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+            <button type="submit" class="btn btn-primary">Order for {{ "${:,.2f}".format(pi.total_usd) }} from {{ pi.merchant_name }}</button>
+          </form>
+          <form action="/purchase/{{ pi.id }}/decline" method="post">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+            <button type="submit" class="btn btn-secondary">Not now</button>
+          </form>
+        </div>
+        <p class="decision-fineprint">Ordering doesn't close the issue; you'll confirm once the part is in. "Not now" means I won't suggest this part again for 30 days. Mocked merchant and payment: no real order is placed and no money moves.</p>
+      </div>
+      {% endfor %}
       {% for f in escalated_flags %}
       <div class="callout callout-danger">
         <div>
@@ -85,7 +146,7 @@
           <div class="small mt-2">
             {{ f.description }}
             {% if f.tick_raised is not none %}
-            &middot; open {{ home.current_tick - f.tick_raised }} ticks with no resolving action
+            &middot; open {{ home.current_tick - f.tick_raised }} days with no resolving action
             {% endif %}
           </div>
           <div class="needs-attention-actions mt-2">
@@ -97,8 +158,8 @@
             </form>
             <form action="/flag/{{ f.id }}/snooze" method="post" class="quick-form needs-attention-snooze-form">
             <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
-              <input type="number" name="ticks" value="3" min="1" max="12" title="Snooze for this many ticks">
-              <span class="text-muted small">ticks</span>
+              <input type="number" name="ticks" value="3" min="1" max="12" title="Snooze for this many days">
+              <span class="text-muted small">days</span>
               <button type="submit" class="btn btn-secondary btn-sm">Snooze</button>
             </form>
           </div>
@@ -131,20 +192,113 @@
           <p class="text-muted small">What the homeowner actually sees.</p>
         </div>
 
-        <h3>Your Equipment</h3>
-        {% for e in equipment %}
-        <div class="card homeowner-card">
-          <div class="card-header">
-            <h3>{{ e.name }}</h3>
-            <span class="badge {{ 'badge-success' if e.confidence.value == 'verified' else 'badge-warning' }}">
-              {{ "Confirmed by a pro" if e.confidence.value == "verified" else "Self-reported" }}
-            </span>
+        {% if not agent_log %}
+        <div class="card first-steps">
+          <div class="card-header"><h3>Start here</h3></div>
+          <ol class="first-steps-list">
+            <li><strong>Check what's on file.</strong> {{ equipment | length }} {{ "item" if equipment | length == 1 else "items" }} so far. Add or correct anything below.</li>
+            <li><strong>Let the agents take a look.</strong> Press <em>Advance one day</em> and they review the home: age of equipment, recalls, weather, coverage.</li>
+            <li><strong>You make the calls.</strong> Anything that needs you appears at the top of this page. Nothing is bought without your approval.</li>
+          </ol>
+        </div>
+        {% endif %}
+
+        <h3>Activity</h3>
+        <div class="agent-feed homeowner-feed">
+          {% for item in homeowner_feed %}
+          <div class="card homeowner-entry">
+            <div class="d-flex-between small">
+              <span class="text-muted">day {{ item.entry.tick }}</span>
+            </div>
+            <p class="homeowner-entry-text">{{ item.text }}</p>
+            {% if item.entry.entry_type == "nudge" %}
+            <div class="nudge-response-actions">
+              <form action="/nudge/{{ item.entry.id }}/respond" method="post">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+                <input type="hidden" name="response" value="engaged">
+                <button type="submit" class="btn btn-primary btn-sm">I'm on it</button>
+              </form>
+              <form action="/nudge/{{ item.entry.id }}/respond" method="post">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+                <input type="hidden" name="response" value="dismissed">
+                <button type="submit" class="btn btn-secondary btn-sm">Dismiss</button>
+              </form>
+            </div>
+            {% endif %}
           </div>
-          <div class="small text-muted">{{ e.category }}</div>
+          {% else %}
+          <p class="text-muted">Nothing new yet. Press "Advance one day" to see your agents at work.</p>
+          {% endfor %}
+        </div>
+
+        <h3>DIY repairs</h3>
+        {% for pi in purchase_intents if pi.status == "purchased" %}
+        {% set pv = purchase_views.get(pi.id) %}
+        <div class="card homeowner-card purchase-card sev-warning">
+          <div class="card-header">
+            <h3>{{ pi.part_name }}</h3>
+            <span class="badge badge-warning">Ordered</span>
+          </div>
+          <div class="small">
+            <div>For your <strong>{{ equipment_names.get(pi.equipment_id, "equipment") }}</strong>, from {{ pi.merchant_name }}
+              (${{ "{:,.2f}".format(pi.total_usd) }}){% if pv and pv.arrives_in_days is not none %}, arriving in about {{ pv.arrives_in_days }} days{% endif %}.</div>
+            <div class="text-muted mt-2">An order isn't a fix. The issue stays open until you tell me the part is in and working.</div>
+          </div>
+          <div class="nudge-response-actions">
+            <form action="/purchase/{{ pi.id }}/installed" method="post">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+              <button type="submit" class="btn btn-primary btn-sm">I installed it and it works</button>
+            </form>
+          </div>
+        </div>
+        {% endfor %}
+        {% for pi in purchase_intents if pi.status not in ("proposed", "purchased") %}
+        <div class="small text-muted purchase-history-row">
+          {{ pi.part_name }} ({{ equipment_names.get(pi.equipment_id, "equipment") }}), ${{ "{:,.2f}".format(pi.total_usd) }}:
+          <strong>{{ {"installed": "installed", "declined": "declined", "failed": "not ordered"}.get(pi.status, pi.status) }}</strong>{% if pi.failure_reason %} &mdash; {{ pi.failure_reason }}{% endif %}
+        </div>
+        {% endfor %}
+        {% if not purchase_intents %}
+        <p class="text-muted">Nothing suggested yet. When an agent finds a small, safe fix, it shows up at the top of the page for you to decide on.</p>
+        {% endif %}
+        <details class="card homeowner-card spending-limits">
+          <summary>Spending limits: ${{ '%.0f'|format(mandate.per_purchase_limit_usd) }} per purchase, ${{ '%.0f'|format(mandate.monthly_limit_usd) }} per 30 days</summary>
+          <form action="/mandate" method="post" class="quick-form mt-2">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+            <input type="number" name="per_purchase_limit_usd" min="0" max="2000" step="1" value="{{ '%.0f'|format(mandate.per_purchase_limit_usd) }}" title="Per purchase" required>
+            <span class="text-muted small">per purchase</span>
+            <input type="number" name="monthly_limit_usd" min="0" max="5000" step="1" value="{{ '%.0f'|format(mandate.monthly_limit_usd) }}" title="Per 30 days" required>
+            <span class="text-muted small">per 30 days</span>
+            <button type="submit" class="btn btn-secondary btn-sm">Save</button>
+          </form>
+          <p class="text-muted small mt-2">Ordered in the last 30 days: ${{ "{:,.2f}".format(spent_30d) }}. Agents can only suggest; nothing is bought until you approve it.</p>
+        </details>
+
+        <h3>Your Equipment</h3>
+        {% if equipment %}
+        <div class="card homeowner-card equipment-list-card">
+          <ul class="equipment-list">
+            {% for e in equipment %}
+            {% set verdict = equipment_triage.get(e.id) %}
+            <li>
+              <div class="equipment-list-name">
+                <span>{{ e.name }}</span>
+                <span class="small text-muted">{{ e.category }}</span>
+              </div>
+              <div class="equipment-list-chips">
+                {% if verdict == "diy_ok" %}<span class="chip chip-diy" title="Small repairs on this kind of equipment are reasonable to do yourself">Fixable at home</span>
+                {% elif verdict == "pro_only" %}<span class="chip chip-pro" title="Repairs on this kind of equipment belong with a professional">Pro job</span>{% endif %}
+                <span class="chip {{ 'chip-verified' if e.confidence.value == 'verified' else 'chip-reported' }}">
+                  {{ "Confirmed by a pro" if e.confidence.value == "verified" else "Self-reported" }}
+                </span>
+              </div>
+            </li>
+            {% endfor %}
+          </ul>
         </div>
         {% else %}
         <p class="text-muted">No equipment on record yet.</p>
-        {% endfor %}
+        {% endif %}
 
         <h3>Insurance</h3>
         {% if insurance_policy %}
@@ -169,91 +323,6 @@
           </form>
         </div>
         {% endif %}
-
-        <h3>DIY repairs</h3>
-        {% set open_intents = purchase_intents | selectattr("status", "equalto", "proposed") | list %}
-        {% set past_intents = purchase_intents | rejectattr("status", "equalto", "proposed") | list %}
-        {% for pi in open_intents %}
-        <div class="card homeowner-card purchase-card">
-          <div class="card-header">
-            <h3>{{ pi.part_name }}</h3>
-            <span class="badge badge-warning">Needs your approval</span>
-          </div>
-          <div class="small">
-            <div>For your <strong>{{ equipment_names.get(pi.equipment_id, "equipment") }}</strong></div>
-            <div>{{ pi.merchant_name }}: <strong>${{ "{:,.2f}".format(pi.total_usd) }}</strong>
-              (part ${{ "{:,.2f}".format(pi.price_usd) }} + shipping ${{ "{:,.2f}".format(pi.shipping_usd) }})</div>
-            {% if pi.compatibility %}<div>Fit: {{ pi.compatibility.detail }}</div>{% endif %}
-            {% if pi.problem %}<div>Problem: {{ pi.problem }}</div>{% endif %}
-            {% if pi.rationale %}<div class="text-muted mt-2">{{ pi.rationale }}</div>{% endif %}
-            {% if pi.diy_assessment %}
-            <div class="mt-2">About {{ pi.diy_assessment.part_minutes or pi.diy_assessment.typical_minutes }} minutes
-              ({{ pi.diy_assessment.part_difficulty }}). Tools: {{ pi.diy_assessment.tools | join(", ") }}.</div>
-            {% for caution in pi.diy_assessment.cautions %}<div>Safety: {{ caution }}</div>{% endfor %}
-            {% endif %}
-          </div>
-          <div class="nudge-response-actions">
-            <form action="/purchase/{{ pi.id }}/approve" method="post">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
-              <button type="submit" class="btn btn-primary btn-sm">Approve and order</button>
-            </form>
-            <form action="/purchase/{{ pi.id }}/decline" method="post">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
-              <button type="submit" class="btn btn-secondary btn-sm">Decline</button>
-            </form>
-          </div>
-          <p class="text-muted small mt-2">Mocked merchant and payment: no real order is placed and no money moves.</p>
-        </div>
-        {% endfor %}
-        {% for pi in past_intents %}
-        <div class="small text-muted">
-          {{ pi.part_name }} ({{ equipment_names.get(pi.equipment_id, "equipment") }}), ${{ "{:,.2f}".format(pi.total_usd) }}:
-          <strong>{{ pi.status }}</strong>{% if pi.failure_reason %} &mdash; {{ pi.failure_reason }}{% endif %}
-        </div>
-        {% endfor %}
-        {% if not purchase_intents %}
-        <p class="text-muted">Nothing suggested yet. When an agent finds a small, safe fix, it shows up here for you to approve.</p>
-        {% endif %}
-        <div class="card homeowner-card">
-          <div class="card-header"><h3>Spending limits for suggested repairs</h3></div>
-          <form action="/mandate" method="post" class="quick-form">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
-            <input type="number" name="per_purchase_limit_usd" min="0" max="2000" step="1" value="{{ '%.0f'|format(mandate.per_purchase_limit_usd) }}" title="Per purchase" required>
-            <span class="text-muted small">per purchase</span>
-            <input type="number" name="monthly_limit_usd" min="0" max="5000" step="1" value="{{ '%.0f'|format(mandate.monthly_limit_usd) }}" title="Per 30 days" required>
-            <span class="text-muted small">per 30 days</span>
-            <button type="submit" class="btn btn-secondary btn-sm">Save</button>
-          </form>
-          <p class="text-muted small mt-2">Ordered in the last 30 days: ${{ "{:,.2f}".format(spent_30d) }}. Agents can only suggest; nothing is bought until you approve it.</p>
-        </div>
-
-        <h3>Activity</h3>
-        <div class="agent-feed homeowner-feed">
-          {% for item in homeowner_feed %}
-          <div class="card homeowner-entry">
-            <div class="d-flex-between small">
-              <span class="text-muted">tick {{ item.entry.tick }}</span>
-            </div>
-            <p class="homeowner-entry-text">{{ item.text }}</p>
-            {% if item.entry.entry_type == "nudge" %}
-            <div class="nudge-response-actions">
-              <form action="/nudge/{{ item.entry.id }}/respond" method="post">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
-                <input type="hidden" name="response" value="engaged">
-                <button type="submit" class="btn btn-primary btn-sm">I'm on it</button>
-              </form>
-              <form action="/nudge/{{ item.entry.id }}/respond" method="post">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
-                <input type="hidden" name="response" value="dismissed">
-                <button type="submit" class="btn btn-secondary btn-sm">Dismiss</button>
-              </form>
-            </div>
-            {% endif %}
-          </div>
-          {% else %}
-          <p class="text-muted">Nothing new yet — click "Run Next Tick" to see your agents in action.</p>
-          {% endfor %}
-        </div>
       </div>
 
       <div class="engineering-column">
@@ -495,7 +564,7 @@
             <div>Preferred channel: <strong>{{ engagement_profile.preferred_channel }}</strong></div>
             <div>Tolerance: <strong>{{ engagement_profile.tolerance_urgent_per_week }}</strong> urgent nudges/week</div>
             {% if engagement_profile.notes %}<div class="mt-2 text-muted">{{ engagement_profile.notes }}</div>{% endif %}
-            <div class="text-muted mt-2">Last updated tick {{ engagement_profile.last_updated_tick }}</div>
+            <div class="text-muted mt-2">Last updated day {{ engagement_profile.last_updated_tick }}</div>
           </div>
         </div>
         {% else %}
@@ -508,12 +577,12 @@
           <div class="card agent-entry agent-entry-{{ entry.entry_type }}">
             <div class="d-flex-between small">
               <span><strong>{{ entry.agent_name }}</strong> &middot; {{ entry.entry_type }}</span>
-              <span class="text-muted">tick {{ entry.tick }}</span>
+              <span class="text-muted">day {{ entry.tick }}</span>
             </div>
             <pre class="agent-entry-content">{{ entry.content | pretty_json }}</pre>
           </div>
           {% else %}
-          <p class="text-muted">No agent activity yet. Click "Run Next Tick" to start the demo.</p>
+          <p class="text-muted">No agent activity yet. Press "Advance one day" to start the demo.</p>
           {% endfor %}
         </div>
       </div>

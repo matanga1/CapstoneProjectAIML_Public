@@ -666,3 +666,292 @@ tr:last-child td {
     grid-template-columns: 1fr;
   }
 }
+
+/* ---- Repair decision card ------------------------------------------------
+   One recommendation, with the reasoning laid out in the order an owner
+   weighs it: is it safe, is it the right part, what does it save, what does
+   it take. The price sits on the button so the number is the last thing seen
+   before the click. */
+.decision-card {
+  background: var(--paper-raised);
+  border: 1px solid color-mix(in srgb, var(--brass) 45%, var(--line));
+  border-left: 4px solid var(--brass);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  padding: 1.1rem 1.25rem 1rem;
+  margin-bottom: 0.9rem;
+}
+
+.decision-eyebrow {
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--brass-strong);
+  font-weight: 700;
+}
+
+.decision-title {
+  font-family: var(--font-display);
+  font-size: 1.3rem;
+  margin: 0.2rem 0 0.4rem;
+}
+
+.decision-problem {
+  margin: 0 0 0.35rem;
+  font-size: 0.95rem;
+}
+
+.decision-why {
+  margin: 0 0 0.8rem;
+  color: var(--slate);
+  font-size: 0.9rem;
+}
+
+.decision-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem 1.5rem;
+  padding: 0.8rem 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.decision-block h4 {
+  margin: 0 0 0.25rem;
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--slate);
+}
+
+.decision-block p {
+  margin: 0 0 0.25rem;
+  font-size: 0.9rem;
+  line-height: 1.4;
+}
+
+.decision-caution {
+  color: var(--warning);
+}
+
+.decision-alternatives {
+  margin-top: 0.7rem;
+  font-size: 0.88rem;
+}
+
+.decision-alternatives summary {
+  cursor: pointer;
+  color: var(--slate);
+  font-weight: 600;
+}
+
+.decision-alternatives ul {
+  margin: 0.5rem 0 0;
+  padding-left: 1.1rem;
+}
+
+.decision-alternatives li {
+  margin-bottom: 0.35rem;
+  line-height: 1.4;
+}
+
+.decision-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 0.9rem;
+}
+
+.decision-fineprint {
+  margin: 0.6rem 0 0;
+  font-size: 0.78rem;
+  color: var(--slate);
+  line-height: 1.4;
+}
+
+/* ---- Compact equipment list for the homeowner column --------------------- */
+.equipment-list-card {
+  padding: 0.25rem 1.1rem;
+}
+
+.equipment-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.equipment-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.equipment-list li:last-child {
+  border-bottom: none;
+}
+
+.equipment-list-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 0.93rem;
+}
+
+.equipment-list-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.3rem;
+}
+
+.chip {
+  display: inline-block;
+  padding: 0.15em 0.55em;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  border: 1px solid var(--line);
+  color: var(--slate);
+  white-space: nowrap;
+}
+
+.chip-diy {
+  background: var(--good-soft);
+  color: var(--good);
+  border-color: color-mix(in srgb, var(--good) 35%, transparent);
+}
+
+.chip-pro {
+  background: var(--info-soft);
+  color: var(--info);
+  border-color: color-mix(in srgb, var(--info) 35%, transparent);
+}
+
+.chip-verified {
+  color: var(--good);
+}
+
+.chip-reported {
+  color: var(--warning);
+}
+
+/* ---- First-run guidance and small pieces ---------------------------------- */
+.first-steps {
+  border-left: 3px solid var(--brass);
+}
+
+.first-steps-list {
+  margin: 0.4rem 0 0;
+  padding-left: 1.2rem;
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+
+.first-steps-list li {
+  margin-bottom: 0.3rem;
+}
+
+.spending-limits summary {
+  cursor: pointer;
+  font-size: 0.88rem;
+  color: var(--slate);
+  font-weight: 600;
+}
+
+.purchase-history-row {
+  margin-bottom: 0.3rem;
+}
+
+.onboarding-intro {
+  margin-bottom: 1rem;
+}
+
+.onboarding-intro h1 {
+  margin: 0 0 0.3rem;
+  font-size: 1.5rem;
+}
+
+.onboarding-steps {
+  margin: 0.6rem 0;
+  padding-left: 1.2rem;
+  line-height: 1.5;
+  font-size: 0.93rem;
+}
+
+.onboarding-sample {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.4rem;
+  font-size: 0.88rem;
+  color: var(--slate);
+}
+
+@media (max-width: 700px) {
+  .decision-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .decision-actions .btn {
+    width: 100%;
+  }
+
+  .decision-actions form {
+    flex: 1 1 100%;
+  }
+}
+
+/* ---- Phone layout: put the decision above the fold --------------------- */
+@media (max-width: 700px) {
+  .navbar {
+    padding: 0.8rem 1rem;
+  }
+
+  .page-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.75rem;
+  }
+
+  .page-header h1 {
+    font-size: 1.4rem;
+  }
+
+  .page-header-actions-wrap {
+    align-items: stretch;
+  }
+
+  .page-header-actions {
+    justify-content: stretch;
+  }
+
+  .page-header-actions form {
+    flex: 1;
+  }
+
+  .page-header-actions .btn {
+    width: 100%;
+  }
+
+  .tick-timing-note {
+    display: none;
+  }
+
+  .stat-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-bottom: 1rem;
+  }
+
+  .stat {
+    padding: 0.6rem 0.8rem;
+  }
+
+  .stat .stat-value {
+    font-size: 1.05rem;
+  }
+}

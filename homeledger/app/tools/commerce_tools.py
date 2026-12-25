@@ -39,6 +39,9 @@ MERCHANTS = {
 # merchant's fit data says this part works with. `keywords` are what a
 # described problem is matched against. Brands, models and part numbers
 # are all invented; none of this describes a real product.
+# "pro_repair_usd" on each part is a rough, invented (low, high) range for what
+# a professional might charge for the same repair, parts and labor. It is a
+# MOCKED estimate for the owner's cost comparison, not a quote.
 PARTS: dict[str, dict] = {
     "BW-DP-11": {
         "name": "Drain pump",
@@ -48,6 +51,7 @@ PARTS: dict[str, dict] = {
         "keywords": ["drain", "pump", "pooling", "standing water", "won't drain", "not draining"],
         "difficulty": "easy",
         "minutes": 45,
+        "pro_repair_usd": (150, 300),
     },
     "BW-CB-9": {
         "name": "Main control board",
@@ -57,6 +61,7 @@ PARTS: dict[str, dict] = {
         "keywords": ["display", "won't start", "not start", "control board", "dead", "no power", "unresponsive"],
         "difficulty": "moderate",
         "minutes": 75,
+        "pro_repair_usd": (250, 500),
     },
     "NV-WF-4": {
         "name": "Water filter cartridge",
@@ -66,6 +71,7 @@ PARTS: dict[str, dict] = {
         "keywords": ["filter", "ice", "water dispenser", "slow water", "indicator"],
         "difficulty": "easy",
         "minutes": 10,
+        "pro_repair_usd": (80, 150),
     },
     "NV-EL-6": {
         "name": "Surface element, 6 inch",
@@ -75,6 +81,7 @@ PARTS: dict[str, dict] = {
         "keywords": ["burner", "element", "doesn't heat", "won't heat", "not heating"],
         "difficulty": "easy",
         "minutes": 20,
+        "pro_repair_usd": (120, 230),
     },
     "KD-TF-2": {
         "name": "Thermal fuse",
@@ -84,6 +91,7 @@ PARTS: dict[str, dict] = {
         "keywords": ["no heat", "not heating", "doesn't heat", "won't heat", "cold", "thermal fuse"],
         "difficulty": "easy",
         "minutes": 30,
+        "pro_repair_usd": (120, 220),
     },
     "KD-HE-3": {
         "name": "Heating element",
@@ -93,6 +101,7 @@ PARTS: dict[str, dict] = {
         "keywords": ["no heat", "not heating", "doesn't heat", "won't heat", "heating element"],
         "difficulty": "moderate",
         "minutes": 60,
+        "pro_repair_usd": (180, 350),
     },
     "LS-RU-10": {
         "name": "Hardwired smoke and CO alarm, replacement unit",
@@ -102,6 +111,7 @@ PARTS: dict[str, dict] = {
         "keywords": ["chirp", "beep", "expired", "end of life", "old", "replace"],
         "difficulty": "easy",
         "minutes": 20,
+        "pro_repair_usd": (100, 200),
     },
 }
 
@@ -153,6 +163,7 @@ def get_offer(offer_id: str) -> dict | None:
         "lead_days": listing["lead_days"],
         "difficulty": part["difficulty"],
         "minutes": part["minutes"],
+        "pro_repair_usd": part.get("pro_repair_usd"),
         "source": _SOURCE,
     }
 

@@ -17,6 +17,22 @@
     <div class="alert alert-danger">{{ error }}</div>
     {% endif %}
 
+    <div class="card onboarding-intro">
+      <h1>Let's start your home's record</h1>
+      <p class="small text-muted">HomeLedger keeps one trusted record of your home and puts AI agents to work on it. Setup is a short chat, about two minutes.</p>
+      <ol class="onboarding-steps">
+        <li><strong>Your home.</strong> Address and zip code, so I can check local hazards and recalls.</li>
+        <li><strong>A few big-ticket items.</strong> Water heater, furnace or HVAC, roof. Rough ages are fine.</li>
+        <li><strong>Optional extras.</strong> An email address and your insurance policy number. Skip either one.</li>
+      </ol>
+      <p class="small text-muted">Everything you tell me is stored as self-reported until a professional confirms it.</p>
+      <form action="/onboarding/sample-home" method="post" class="onboarding-sample">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token(request) }}">
+        <span>Just looking around?</span>
+        <button type="submit" class="btn btn-secondary btn-sm">Explore a sample home</button>
+      </form>
+    </div>
+
     <div class="chat-window" id="chat-window">
       {% for m in messages %}
       <div class="chat-bubble chat-bubble-{{ m.role }}">{{ m.text }}</div>

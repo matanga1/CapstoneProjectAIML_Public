@@ -92,7 +92,7 @@ without switching screens:
   useful to show a technical audience, but not what a real homeowner would
   ever see.
 
-Both columns read the same underlying tick, so clicking **Run Next Tick**
+Both columns read the same underlying tick, so clicking **Advance one day**
 once updates them simultaneously: the left side gains a plain-English
 line (if anything was dispatched), the right side gains the full raw
 trace of every perception, tool call, and decision that produced it.
@@ -132,7 +132,7 @@ whatever was entered first):
 Each beat is logged as an `AgentLogEntry` (`agent_name="system"`) with its
 own `entry_type` (`world_event`, `valuation_event`, `insurance_event`,
 `tax_appeal_event`, `shopping_lead_event`), color-coded in the Agent
-Activity Feed. Click **Run Next Tick** ten times on a home with at least
+Activity Feed. Click **Advance one day** ten times on a home with at least
 one piece of equipment on file to see the whole arc play out.
 
 ### Flags get resolved, not just piled up
@@ -261,7 +261,7 @@ Two independent settings, both in `.env.example`:
   choice between "carrier-licensed" and "direct-to-consumer" framing.
 
 To see the actual A/B verdict -- which flag_type is landing with
-homeowners -- click **Run Next Tick** a few times, respond to a few
+homeowners -- click **Advance one day** a few times, respond to a few
 dispatched nudges on the dashboard (**I'm on it** / **Dismiss**, next to
 each dispatched nudge in the Homeowner View's Activity feed), then:
 

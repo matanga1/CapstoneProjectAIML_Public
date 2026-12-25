@@ -98,7 +98,7 @@ The tick-based business rules decided during product review (flag
 staleness, the snooze window -- see [Production-readiness notes](production-notes.md))
 assume **1 tick = 1 day** in production. That's only true if something
 actually ticks every home once a day; otherwise a tick still only
-advances when someone clicks "Run Next Tick" on the dashboard.
+advances when someone clicks "Advance one day" on the dashboard.
 `.github/workflows/daily-tick.yml` is that something -- a free GitHub
 Actions scheduled workflow that calls the app's own
 `POST /internal/tick-all` once a day:
