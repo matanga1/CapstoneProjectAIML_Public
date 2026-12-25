@@ -62,6 +62,7 @@ The agents' reasoning is real (Anthropic Messages API, Claude Sonnet 5 by defaul
 - [How the agents work](docs/architecture.md)
 - [Data sources: real, mocked and reference](docs/data-sources.md)
 - [Agentic commerce](docs/agentic-commerce.md): how HomeLedger could buy the part for a safe DIY fix, and how it would plug into commerce-ready merchants, payment networks and insurers
+- [Agentic readiness](docs/agentic-readiness.md): which home-improvement and parts sellers look ready for an AI agent to buy from, and how to measure it
 - [UX decisions](docs/ux-decisions.md): the choices in onboarding, the dashboard and the shopping flow, and what I turned down
 - [How the product has changed since July](docs/product-evolution.md): the same screen then and now
 - [Standards alignment](docs/standards-alignment.md): which emerging AI standards employers are asking for, and where HomeLedger follows them, goes further, or has a gap

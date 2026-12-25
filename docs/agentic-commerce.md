@@ -32,6 +32,10 @@ Most shopping agents start from a vague request ("find me a dishwasher pump") an
 | 7 | Write back: a repair record labeled "parts purchased, repair not yet confirmed", an equipment note, an audit entry | Approval route | Built |
 | 8 | Owner confirms the part is installed and working, which records the completed repair and resolves the linked flag. The same part isn't proposed again for 180 days | "I installed it and it works", `/purchase/{id}/installed` | Built |
 
+## A change in the market since this was designed
+
+In March 2026 OpenAI scaled back Instant Checkout in ChatGPT, and purchases now complete on merchant-owned sites and apps, with the protocol focused more on product discovery (reported by trade press; I haven't checked OpenAI's own documents). That makes step 6 above, an agent completing checkout, the step least likely to be offered by a real merchant. Steps 3 and 4, finding the part and confirming fit, matter more, and the likeliest real version of step 6 is a hand-off: the owner is sent to the merchant's own checkout with the cart filled. The rule below doesn't change. See [agentic readiness](agentic-readiness.md) for which sellers look closest.
+
 ## The one rule: the agent proposes, the owner decides
 
 Everything else follows from this. The agent has **no tool that spends money**. `propose_diy_purchase` writes a `PurchaseIntent` in the `proposed` state and stops. Only the owner's approval, through a session-scoped, CSRF-protected route, runs the checkout.

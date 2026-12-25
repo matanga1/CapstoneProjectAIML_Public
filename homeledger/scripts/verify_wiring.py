@@ -1459,6 +1459,70 @@ def main():
     finally:
         settings.INTERNAL_CRON_SECRET = _real_cron_secret
 
+    # --- agentic readiness probe: scored against local stub sites, never a real retailer ---
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    import agentic_readiness_probe as readiness_probe
+
+    _PRODUCT_LD = json.dumps(
+        {
+            "@context": "https://schema.org",
+            "@type": "Product",
+            "name": "Drain pump",
+            "mpn": "BW-DP-11",
+            "offers": {"@type": "Offer", "price": "34.50", "priceCurrency": "USD", "availability": "https://schema.org/InStock"},
+        }
+    )
+    _OPEN_SITE = {
+        "/robots.txt": "User-agent: GPTBot\nDisallow: /\n\nUser-agent: ClaudeBot\nDisallow: /\n\nUser-agent: *\nAllow: /\n",
+        "/llms.txt": "# Example parts store\n> Appliance parts.\n",
+        "/.well-known/ucp": json.dumps({"version": "test", "services": {}}),
+        "/sitemap.xml": "<?xml version='1.0'?><urlset></urlset>",
+        "/p/1": f'<html><script type="application/ld+json">{_PRODUCT_LD}</script></html>',
+    }
+    _CLOSED_SITE = {
+        "/robots.txt": "User-agent: *\nDisallow: /\n",
+        "/p/1": "<html><body>A product page with no structured data.</body></html>",
+    }
+
+    def _serve(pages):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = pages.get(self.path)
+                self.send_response(200 if body is not None else 404)
+                self.end_headers()
+                if body is not None:
+                    self.wfile.write(body.encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    open_server, closed_server = _serve(_OPEN_SITE), _serve(_CLOSED_SITE)
+    try:
+        open_report = readiness_probe._probe_base(f"http://127.0.0.1:{open_server.server_port}", f"http://127.0.0.1:{open_server.server_port}/p/1")
+        closed_report = readiness_probe._probe_base(f"http://127.0.0.1:{closed_server.server_port}", f"http://127.0.0.1:{closed_server.server_port}/p/1")
+    finally:
+        open_server.shutdown()
+        closed_server.shutdown()
+    check(
+        "the readiness probe scores an open, well-described site high and reports which agents robots.txt blocks",
+        open_report["findings"]["robots"]["blocked"] == ["GPTBot", "ClaudeBot"]
+        and open_report["findings"]["llms_txt"]["found"]
+        and open_report["findings"]["ucp_manifest"]["found"]
+        and open_report["findings"]["sitemap"]["found"]
+        and open_report["findings"]["product_page"]["points"] == 15
+        and open_report["automated_score"] == 14 + 5 + 10 + 5 + 15,
+    )
+    check(
+        "the readiness probe scores a site that blocks agents and has no structured data at zero",
+        closed_report["automated_score"] == 0 and closed_report["findings"]["robots"]["allowed"] == [],
+    )
+
     # --- agentic commerce: DIY triage, mock merchant/checkout, the
     # propose/approve split and every server-side check that stands between
     # a model's output and a purchase (see docs/agentic-commerce.md) ---
