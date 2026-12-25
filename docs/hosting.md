@@ -122,6 +122,17 @@ home's tick by one. You can also trigger it on demand from this repo's
 for testing without waiting for the schedule. Leave either secret/variable
 unset to keep this off -- the workflow no-ops instead of failing.
 
+Every home it ticks makes real, billed agent calls, and anyone can create a
+home on a public demo, so the daily run has two cost guards. It only ticks
+homes that were created or opened in the last 14 days
+(`TICK_ALL_ACTIVE_DAYS`), and at most 25 homes per run
+(`TICK_ALL_MAX_HOMES`), most recently active first. Both are optional
+Render environment variables. A value that isn't a positive whole number
+falls back to the default. The response lists every home it skipped, as
+`skipped_inactive_home_ids` and `skipped_over_cap_home_ids`, so nothing is
+dropped silently. A home that was skipped starts ticking again the next day
+after its owner opens the dashboard.
+
 ## Keeping a public copy in sync (e.g. for a resume link)
 
 This repo is private (it's capstone coursework), but `.github/workflows/sync-public-repo.yml`

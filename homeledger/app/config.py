@@ -5,6 +5,14 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
+def _positive_int_env(name: str, default: int) -> int:
+    try:
+        value = int(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return value if value >= 1 else default
+
+
 class Settings:
     DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///./data/homeledger.db")
     ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY")
@@ -36,6 +44,14 @@ class Settings:
     # request rather than silently accepting an unauthenticated call that
     # triggers real, billed API calls for every home.
     INTERNAL_CRON_SECRET = os.environ.get("INTERNAL_CRON_SECRET")
+    # Cost guards for POST /internal/tick-all, since every home it ticks makes
+    # real, billed agent calls and anyone can create a home on a public demo.
+    # Only homes created or opened in the last TICK_ALL_ACTIVE_DAYS days are
+    # ticked, and at most TICK_ALL_MAX_HOMES per run (most recently active
+    # first). A value that isn't a positive whole number falls back to the
+    # default rather than silently disabling the guard.
+    TICK_ALL_MAX_HOMES = _positive_int_env("TICK_ALL_MAX_HOMES", 25)
+    TICK_ALL_ACTIVE_DAYS = _positive_int_env("TICK_ALL_ACTIVE_DAYS", 14)
 
 
 settings = Settings()

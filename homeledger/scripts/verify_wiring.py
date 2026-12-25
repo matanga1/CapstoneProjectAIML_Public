@@ -1368,6 +1368,94 @@ def main():
             and home.id in second_cron_response.json()["rate_limited_home_ids"]
             and home.current_tick == tick_before_cron + 1,
         )
+
+        # --- cost guards: skip abandoned homes, cap homes per run ---
+        from datetime import datetime as _dt, timedelta as _td
+
+        def _guard_home(label: str, last_seen=None, created=None) -> Home:
+            h = Home(address=f"{label} Guard Test Ln", zip_code="60614", owner_name=label, email=None)
+            h.last_seen_at = last_seen
+            if created is not None:
+                h.created_at = created
+            db.add(h)
+            db.commit()
+            db.refresh(h)
+            return h
+
+        now_ = _dt.utcnow()
+        stale = _guard_home("Stale", last_seen=now_ - _td(days=40), created=now_ - _td(days=60))
+        stale_never_seen = _guard_home("StaleNever", created=now_ - _td(days=40))
+        recent_a = _guard_home("RecentA", last_seen=now_ + _td(minutes=3))
+        recent_b = _guard_home("RecentB", last_seen=now_ + _td(minutes=2))
+        recent_c = _guard_home("RecentC", last_seen=now_ + _td(minutes=1))
+        stale_tick_before = stale.current_tick
+        _real_max, _real_days = settings.TICK_ALL_MAX_HOMES, settings.TICK_ALL_ACTIVE_DAYS
+        try:
+            settings.TICK_ALL_MAX_HOMES = 2
+            settings.TICK_ALL_ACTIVE_DAYS = 14
+            guarded = cron_client.post("/internal/tick-all", headers={"X-Cron-Secret": "verify-wiring-test-cron-secret"}).json()
+            db.expire_all()
+            check(
+                "/internal/tick-all skips a home that hasn't been opened or created in TICK_ALL_ACTIVE_DAYS, and says so",
+                stale.id in guarded["skipped_inactive_home_ids"]
+                and stale_never_seen.id in guarded["skipped_inactive_home_ids"]
+                and db.get(Home, stale.id).current_tick == stale_tick_before
+                and stale.id not in guarded["ticked_home_ids"],
+            )
+            check(
+                "/internal/tick-all ticks at most TICK_ALL_MAX_HOMES homes per run, most recently active first",
+                set(guarded["ticked_home_ids"]) == {recent_a.id, recent_b.id}
+                and recent_c.id in guarded["skipped_over_cap_home_ids"]
+                and len(guarded["ticked_home_ids"]) + len(guarded["rate_limited_home_ids"]) <= 2,
+            )
+            check(
+                "a home skipped by the cap or by inactivity is never ticked",
+                db.get(Home, recent_c.id).current_tick == 0 and db.get(Home, stale_never_seen.id).current_tick == 0,
+            )
+        finally:
+            settings.TICK_ALL_MAX_HOMES, settings.TICK_ALL_ACTIVE_DAYS = _real_max, _real_days
+
+        # Opening the dashboard marks a home active again, without touching
+        # the "last updated" shown on the contact form.
+        revived = _guard_home("Revived", last_seen=now_ - _td(days=40), created=now_ - _td(days=60))
+        revived_updated_before = revived.updated_at
+        revived_cookie = signer.sign(
+            base64.b64encode(json.dumps({"home_id": revived.id, "csrf_token": TEST_CSRF_TOKEN}).encode())
+        ).decode("utf-8")
+        revived_client = TestClient(fastapi_app)
+        revived_client.cookies.set("session", revived_cookie)
+        revived_client.get("/")
+        db.expire_all()
+        revived = db.get(Home, revived.id)
+        first_seen = revived.last_seen_at
+        revived_client.get("/")
+        db.expire_all()
+        revived = db.get(Home, revived.id)
+        check(
+            "opening the dashboard records last_seen_at and leaves updated_at alone",
+            first_seen is not None
+            and (_dt.utcnow() - first_seen) < _td(minutes=5)
+            and revived.updated_at == revived_updated_before,
+        )
+        check("a second dashboard visit within the hour doesn't rewrite last_seen_at", revived.last_seen_at == first_seen)
+        guard_after = cron_client.post("/internal/tick-all", headers={"X-Cron-Secret": "verify-wiring-test-cron-secret"}).json()
+        check(
+            "a stale home that was opened again is no longer skipped as inactive",
+            revived.id not in guard_after["skipped_inactive_home_ids"],
+        )
+        from app.config import _positive_int_env
+
+        fallback_results = []
+        for bad_value in ("abc", "0", "-3", ""):
+            os.environ["VW_TEST_GUARD"] = bad_value
+            fallback_results.append(_positive_int_env("VW_TEST_GUARD", 7) == 7)
+        os.environ["VW_TEST_GUARD"] = "9"
+        fallback_results.append(_positive_int_env("VW_TEST_GUARD", 7) == 9)
+        os.environ.pop("VW_TEST_GUARD", None)
+        check(
+            "the tick guard settings fall back to their defaults for a value that isn't a positive whole number, and accept one that is",
+            all(fallback_results),
+        )
     finally:
         settings.INTERNAL_CRON_SECRET = _real_cron_secret
 

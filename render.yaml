@@ -47,3 +47,11 @@ services:
       # Must match the CRON_SECRET secret set on the daily-tick workflow.
       - key: INTERNAL_CRON_SECRET
         sync: false
+      # Cost guards for that daily run (both optional; these are the
+      # defaults). Only homes created or opened in the last
+      # TICK_ALL_ACTIVE_DAYS days are ticked, at most TICK_ALL_MAX_HOMES per
+      # run, most recently active first.
+      - key: TICK_ALL_MAX_HOMES
+        value: "25"
+      - key: TICK_ALL_ACTIVE_DAYS
+        value: "14"

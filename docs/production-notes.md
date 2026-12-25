@@ -71,7 +71,12 @@ demo." Fixed in code:
   Makes the "1 tick = 1 day" assumption behind the flag-staleness
   threshold (see the business-rule review below) actually true in
   production, instead of ticks only ever advancing when someone clicks
-  "Advance one day."
+  "Advance one day." It has two cost guards, because every home it ticks
+  is real, billed agent calls and anyone can create a home on a public
+  demo: homes not created or opened in the last 14 days are skipped, and
+  at most 25 homes tick per run, most recently active first (see
+  `docs/hosting.md` for the settings). A skipped home resumes once its
+  owner opens the dashboard again, having missed the days in between.
 
 Flagged, but deliberately **not** fixed here -- each needs a real
 provisioned account/credential, not just a code change (the code above is already written to

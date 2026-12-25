@@ -46,6 +46,10 @@ class Home(Base):
     owner_name = Column(String(120), nullable=False)
     email = Column(String(255), nullable=True)
     current_tick = Column(Integer, nullable=False, default=0)
+    # When the owner last opened the dashboard (written at most once an
+    # hour). NULL means "never since this column existed", so activity falls
+    # back to created_at. The daily tick uses it to skip abandoned homes.
+    last_seen_at = Column(DateTime, nullable=True)
     estimated_value = Column(Float, nullable=True)
     last_valuation_note = Column(Text, nullable=True)
     # Plain String, same auto-migration-on-Postgres reasoning as

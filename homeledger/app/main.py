@@ -10,7 +10,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import text
+from sqlalchemy import text, update
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.agents import coverage_agent, equipment_agent, maintenance_agent, onboarding_agent, orchestrator
@@ -249,6 +249,8 @@ def dashboard(request: Request):
             request.session.pop("home_id", None)
             return RedirectResponse("/onboarding", status_code=303)
 
+        _touch_last_seen(db, home)
+
         equipment = db.query(Equipment).filter_by(home_id=home.id).all()
         flags = db.query(LedgerFlag).filter_by(home_id=home.id).order_by(LedgerFlag.created_at.desc()).all()
         tasks = (
@@ -443,6 +445,22 @@ def _run_tick_agents(home_id: int, tick: int) -> None:
         db.close()
 
 
+LAST_SEEN_WRITE_INTERVAL = timedelta(hours=1)
+
+
+def _touch_last_seen(db, home: Home) -> None:
+    """Records that the owner opened the dashboard, at most once an hour so a
+    page view isn't a write every time. A direct UPDATE that sets updated_at
+    to itself: the row's onupdate would otherwise bump it, and "Last updated"
+    on the contact form should only move when someone edits the contact."""
+    now = datetime.utcnow()
+    if home.last_seen_at is not None and now - home.last_seen_at < LAST_SEEN_WRITE_INTERVAL:
+        return
+    db.execute(update(Home).where(Home.id == home.id).values(last_seen_at=now, updated_at=Home.updated_at))
+    db.commit()
+    db.refresh(home)
+
+
 def _advance_tick_if_due(db, home: Home) -> int | None:
     """Atomic "only proceed if enough time has passed since the last tick"
     guard -- a single UPDATE...WHERE, not a read-then-write, so two
@@ -535,16 +553,41 @@ def run_tick_all(request: Request, background_tasks: BackgroundTasks):
 
     db = SessionLocal()
     try:
+        # Every home ticked is real, billed agent calls, and anyone can create
+        # a home on a public demo, so two guards apply: skip homes nobody has
+        # created or opened recently, and cap how many tick per run (the most
+        # recently active first). Both are reported so a skipped home is
+        # never silent.
+        active_cutoff = datetime.utcnow() - timedelta(days=settings.TICK_ALL_ACTIVE_DAYS)
+        active: list[tuple[datetime | None, Home]] = []
+        skipped_inactive: list[int] = []
+        for home in db.query(Home).all():
+            last_active = home.last_seen_at or home.created_at
+            # A home with no date at all can't be shown to be stale, so it
+            # stays eligible (it sorts last).
+            if last_active is not None and last_active < active_cutoff:
+                skipped_inactive.append(home.id)
+            else:
+                active.append((last_active, home))
+        active.sort(key=lambda pair: pair[0] or datetime.min, reverse=True)
+        selected = [home for _, home in active[: settings.TICK_ALL_MAX_HOMES]]
+        skipped_over_cap = [home.id for _, home in active[settings.TICK_ALL_MAX_HOMES :]]
+
         ticked: list[int] = []
         rate_limited: list[int] = []
-        for home in db.query(Home).all():
+        for home in selected:
             tick = _advance_tick_if_due(db, home)
             if tick is None:
                 rate_limited.append(home.id)
                 continue
             ticked.append(home.id)
             background_tasks.add_task(_run_tick_agents, home.id, tick)
-        return {"ticked_home_ids": ticked, "rate_limited_home_ids": rate_limited}
+        return {
+            "ticked_home_ids": ticked,
+            "rate_limited_home_ids": rate_limited,
+            "skipped_inactive_home_ids": skipped_inactive,
+            "skipped_over_cap_home_ids": skipped_over_cap,
+        }
     finally:
         db.close()
 
