@@ -17,6 +17,9 @@
     {% if error %}
     <div class="alert alert-danger">{{ error }}</div>
     {% endif %}
+    {% if home.kind in ("sample", "seed") %}
+    <div class="alert alert-info">This is a sample home with invented details. It isn't a real record.</div>
+    {% endif %}
     {% if tick_in_progress %}
     <div class="alert alert-info">The agents are still working through day {{ home.current_tick }} in the background (four agents, real Claude calls). This page refreshes by itself.</div>
     {% endif %}

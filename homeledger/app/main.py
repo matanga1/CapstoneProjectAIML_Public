@@ -33,7 +33,7 @@ from app.models import (
 from app.seed import escalate_stale_flags, inject_tick_world_event
 from app.tools import mock_tools, vision_tools
 from app.utils import parse_flexible_date
-from app import commerce, demo_inventory, storage
+from app import commerce, demo_inventory, home_kinds, storage
 from app.data import diy_triage
 
 UPLOADS_DIR = storage.UPLOADS_DIR
@@ -554,22 +554,33 @@ def run_tick_all(request: Request, background_tasks: BackgroundTasks):
     db = SessionLocal()
     try:
         # Every home ticked is real, billed agent calls, and anyone can create
-        # a home on a public demo, so two guards apply: skip homes nobody has
-        # created or opened recently, and cap how many tick per run (the most
-        # recently active first). Both are reported so a skipped home is
-        # never silent.
-        active_cutoff = datetime.utcnow() - timedelta(days=settings.TICK_ALL_ACTIVE_DAYS)
+        # a home on a public demo, so guards apply: skip homes nobody has
+        # created or opened recently (a shorter window for throwaway sample
+        # homes), and cap how many tick per run. The seeded demo home is
+        # always eligible and goes first; after it, the most recently active.
+        # Everything skipped is reported, so nothing is silent.
+        now = datetime.utcnow()
+        windows = {
+            home_kinds.USER: timedelta(days=settings.TICK_ALL_ACTIVE_DAYS),
+            home_kinds.SAMPLE: timedelta(days=settings.TICK_ALL_SAMPLE_ACTIVE_DAYS),
+        }
+        homes = db.query(Home).all()
+        kinds = {str(home.id): home_kinds.kind_of(home) for home in homes}
         active: list[tuple[datetime | None, Home]] = []
         skipped_inactive: list[int] = []
-        for home in db.query(Home).all():
+        for home in homes:
+            kind = home_kinds.kind_of(home)
             last_active = home.last_seen_at or home.created_at
             # A home with no date at all can't be shown to be stale, so it
             # stays eligible (it sorts last).
-            if last_active is not None and last_active < active_cutoff:
+            stale = kind != home_kinds.SEED and last_active is not None and last_active < now - windows[kind]
+            if stale:
                 skipped_inactive.append(home.id)
             else:
                 active.append((last_active, home))
-        active.sort(key=lambda pair: pair[0] or datetime.min, reverse=True)
+        active.sort(
+            key=lambda pair: (home_kinds.kind_of(pair[1]) == home_kinds.SEED, pair[0] or datetime.min), reverse=True
+        )
         selected = [home for _, home in active[: settings.TICK_ALL_MAX_HOMES]]
         skipped_over_cap = [home.id for _, home in active[settings.TICK_ALL_MAX_HOMES :]]
 
@@ -587,6 +598,7 @@ def run_tick_all(request: Request, background_tasks: BackgroundTasks):
             "rate_limited_home_ids": rate_limited,
             "skipped_inactive_home_ids": skipped_inactive,
             "skipped_over_cap_home_ids": skipped_over_cap,
+            "kinds": kinds,
         }
     finally:
         db.close()
@@ -1255,7 +1267,8 @@ def onboarding_sample_home(request: Request):
     db = SessionLocal()
     try:
         home = Home(
-            address="12 Maple Court (sample home)",
+            address=home_kinds.SAMPLE_ADDRESS,
+            kind=home_kinds.SAMPLE,
             zip_code="60614",
             owner_name="Sample Owner",
             estimated_value=410000,

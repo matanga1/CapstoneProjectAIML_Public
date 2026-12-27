@@ -52,6 +52,9 @@ class Settings:
     # default rather than silently disabling the guard.
     TICK_ALL_MAX_HOMES = _positive_int_env("TICK_ALL_MAX_HOMES", 25)
     TICK_ALL_ACTIVE_DAYS = _positive_int_env("TICK_ALL_ACTIVE_DAYS", 14)
+    # Sample homes are throwaway and cost more per tick, so they get a
+    # shorter window. The seeded demo home is always ticked.
+    TICK_ALL_SAMPLE_ACTIVE_DAYS = _positive_int_env("TICK_ALL_SAMPLE_ACTIVE_DAYS", 3)
 
 
 settings = Settings()

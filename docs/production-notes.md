@@ -75,7 +75,9 @@ demo." Fixed in code:
   is real, billed agent calls and anyone can create a home on a public
   demo: homes not created or opened in the last 14 days are skipped, and
   at most 25 homes tick per run, most recently active first (see
-  `docs/hosting.md` for the settings). A skipped home resumes once its
+  `docs/hosting.md` for the settings). Homes also record a kind (seed,
+  sample or user): sample homes use a shorter 3-day window and the seeded
+  demo home is always ticked. A skipped home resumes once its
   owner opens the dashboard again, having missed the days in between.
 
 Flagged, but deliberately **not** fixed here -- each needs a real

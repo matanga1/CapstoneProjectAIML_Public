@@ -1391,7 +1391,8 @@ def main():
         stale_tick_before = stale.current_tick
         _real_max, _real_days = settings.TICK_ALL_MAX_HOMES, settings.TICK_ALL_ACTIVE_DAYS
         try:
-            settings.TICK_ALL_MAX_HOMES = 2
+            seed_ids = {h.id for h in db.query(Home).filter_by(kind="seed").all()}
+            settings.TICK_ALL_MAX_HOMES = len(seed_ids) + 2  # the seeded demo home is always ticked, first
             settings.TICK_ALL_ACTIVE_DAYS = 14
             guarded = cron_client.post("/internal/tick-all", headers={"X-Cron-Secret": "verify-wiring-test-cron-secret"}).json()
             db.expire_all()
@@ -1404,9 +1405,11 @@ def main():
             )
             check(
                 "/internal/tick-all ticks at most TICK_ALL_MAX_HOMES homes per run, most recently active first",
-                set(guarded["ticked_home_ids"]) == {recent_a.id, recent_b.id}
+                # the seeded home was ticked moments ago by earlier calls here, so it may come back rate-limited
+                set(guarded["ticked_home_ids"]) | set(guarded["rate_limited_home_ids"]) == seed_ids | {recent_a.id, recent_b.id}
+                and {recent_a.id, recent_b.id} <= set(guarded["ticked_home_ids"])
                 and recent_c.id in guarded["skipped_over_cap_home_ids"]
-                and len(guarded["ticked_home_ids"]) + len(guarded["rate_limited_home_ids"]) <= 2,
+                and len(guarded["ticked_home_ids"]) + len(guarded["rate_limited_home_ids"]) <= len(seed_ids) + 2,
             )
             check(
                 "a home skipped by the cap or by inactivity is never ticked",
@@ -1443,6 +1446,79 @@ def main():
             "a stale home that was opened again is no longer skipped as inactive",
             revived.id not in guard_after["skipped_inactive_home_ids"],
         )
+        # --- home kinds: recorded at creation, backfilled for old rows, and used by the tick ---
+        from sqlalchemy import text
+
+        from app import db as app_db
+        from app import home_kinds as kinds_mod
+
+        check(
+            "a home created without a kind is a user home",
+            db.get(Home, recent_a.id).kind == "user",
+        )
+        legacy_seed = _guard_home("LegacySeed")
+        legacy_seed.address = kinds_mod.SEED_ADDRESS
+        legacy_sample = _guard_home("LegacySample")
+        legacy_sample.address = "9 Old Sample Way (sample home)"
+        legacy_user = _guard_home("LegacyUser")
+        db.add_all([legacy_seed, legacy_sample, legacy_user])
+        db.commit()
+        for legacy in (legacy_seed, legacy_sample, legacy_user):
+            db.execute(text("UPDATE homes SET kind = NULL WHERE id = :id"), {"id": legacy.id})
+        db.commit()
+        app_db._backfill_home_kind()
+        db.expire_all()
+        check(
+            "the startup backfill labels a pre-existing home as seed, sample or user from its address, and touches nothing already labeled",
+            db.get(Home, legacy_seed.id).kind == "seed"
+            and db.get(Home, legacy_sample.id).kind == "sample"
+            and db.get(Home, legacy_user.id).kind == "user"
+            and db.get(Home, recent_a.id).kind == "user",
+        )
+
+        policy_seed = _guard_home("PolicySeed", last_seen=now_ - _td(days=100), created=now_ - _td(days=100))
+        policy_sample_old = _guard_home("PolicySampleOld", last_seen=now_ - _td(days=5), created=now_ - _td(days=6))
+        policy_sample_new = _guard_home("PolicySampleNew", last_seen=now_ - _td(days=1))
+        policy_user = _guard_home("PolicyUser", last_seen=now_ - _td(days=5), created=now_ - _td(days=6))
+        for policy_home, policy_kind in (
+            (policy_seed, "seed"), (policy_sample_old, "sample"), (policy_sample_new, "sample"), (policy_user, "user"),
+        ):
+            policy_home.kind = policy_kind
+            db.add(policy_home)
+        db.commit()
+        _saved = (settings.TICK_ALL_MAX_HOMES, settings.TICK_ALL_ACTIVE_DAYS, settings.TICK_ALL_SAMPLE_ACTIVE_DAYS)
+        try:
+            settings.TICK_ALL_MAX_HOMES, settings.TICK_ALL_ACTIVE_DAYS, settings.TICK_ALL_SAMPLE_ACTIVE_DAYS = 500, 14, 3
+            by_kind = cron_client.post("/internal/tick-all", headers={"X-Cron-Secret": "verify-wiring-test-cron-secret"}).json()
+        finally:
+            settings.TICK_ALL_MAX_HOMES, settings.TICK_ALL_ACTIVE_DAYS, settings.TICK_ALL_SAMPLE_ACTIVE_DAYS = _saved
+        check(
+            "the tick ignores inactivity for the seeded demo home, uses a 3-day window for sample homes and a 14-day window for user homes",
+            policy_seed.id in by_kind["ticked_home_ids"]
+            and policy_sample_old.id in by_kind["skipped_inactive_home_ids"]
+            and policy_sample_new.id in by_kind["ticked_home_ids"]
+            and policy_user.id in by_kind["ticked_home_ids"],
+        )
+        check(
+            "the tick response reports every home's kind",
+            by_kind["kinds"][str(policy_seed.id)] == "seed"
+            and by_kind["kinds"][str(policy_sample_old.id)] == "sample"
+            and by_kind["kinds"][str(policy_user.id)] == "user",
+        )
+        sample_cookie = signer.sign(
+            base64.b64encode(json.dumps({"home_id": policy_sample_new.id, "csrf_token": TEST_CSRF_TOKEN}).encode())
+        ).decode("utf-8")
+        user_cookie = signer.sign(
+            base64.b64encode(json.dumps({"home_id": policy_user.id, "csrf_token": TEST_CSRF_TOKEN}).encode())
+        ).decode("utf-8")
+        sample_page, user_page = TestClient(fastapi_app), TestClient(fastapi_app)
+        sample_page.cookies.set("session", sample_cookie)
+        user_page.cookies.set("session", user_cookie)
+        check(
+            "a sample home's dashboard says it isn't a real record, and a user home's doesn't",
+            "isn't a real record" in sample_page.get("/").text and "isn't a real record" not in user_page.get("/").text,
+        )
+
         from app.config import _positive_int_env
 
         fallback_results = []
@@ -1712,6 +1788,7 @@ def main():
         sample_response.status_code == 303
         and db.query(Home).count() == homes_before + 1
         and "sample home" in sample_home.address
+        and sample_home.kind == "sample"
         and db.query(Equipment).filter_by(home_id=sample_home.id).count() == len(demo_inventory.DEMO_INVENTORY)
         and "Start here" in first_visit.get("/").text,
     )

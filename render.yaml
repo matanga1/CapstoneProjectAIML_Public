@@ -55,3 +55,7 @@ services:
         value: "25"
       - key: TICK_ALL_ACTIVE_DAYS
         value: "14"
+      # Sample homes (the "Explore a sample home" button) get a shorter
+      # window, since they are throwaway and cost more per tick.
+      - key: TICK_ALL_SAMPLE_ACTIVE_DAYS
+        value: "3"

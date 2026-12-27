@@ -126,12 +126,23 @@ Every home it ticks makes real, billed agent calls, and anyone can create a
 home on a public demo, so the daily run has two cost guards. It only ticks
 homes that were created or opened in the last 14 days
 (`TICK_ALL_ACTIVE_DAYS`), and at most 25 homes per run
-(`TICK_ALL_MAX_HOMES`), most recently active first. Both are optional
-Render environment variables. A value that isn't a positive whole number
+(`TICK_ALL_MAX_HOMES`), most recently active first. Sample homes (made by
+the "Explore a sample home" button) use a 3-day window
+(`TICK_ALL_SAMPLE_ACTIVE_DAYS`), and the seeded demo home is always ticked,
+first. These are optional Render environment variables. A value that isn't a positive whole number
 falls back to the default. The response lists every home it skipped, as
 `skipped_inactive_home_ids` and `skipped_over_cap_home_ids`, so nothing is
-dropped silently. A home that was skipped starts ticking again the next day
+dropped silently, and `kinds` maps every home id to `seed`, `sample` or
+`user`. A home that was skipped starts ticking again the next day
 after its owner opens the dashboard.
+
+Every home records a `kind`: `seed` (the demo home from `app/seed.py`),
+`sample` (the sample-home button) or `user` (the onboarding chat). Homes
+that predate the column are labeled at startup from their address, and
+anything unrecognized is a `user` home. Sample and seed homes show a
+"sample home" notice on the dashboard. To see them all in Neon:
+`select id, kind, address, owner_name, created_at, last_seen_at from homes
+order by id;`.
 
 ## Keeping a public copy in sync (e.g. for a resume link)
 

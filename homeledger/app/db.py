@@ -64,12 +64,34 @@ def _add_missing_indexes() -> None:
                 conn.execute(text(f'CREATE INDEX IF NOT EXISTS "{index_name}" ON "{table.name}" ("{column.name}")'))
 
 
+def _backfill_home_kind() -> None:
+    """Gives every home that predates the `kind` column a kind. Idempotent,
+    and runs at every startup so a home written by an older instance during a
+    rolling deploy is caught on the next restart. Anything that isn't
+    recognizable as the seeded demo home or a sample home is a user home.
+    (A real home whose address happens to end in "(sample home)" would be
+    mislabeled once, here; new homes get their kind when they're created.)"""
+    from app import home_kinds
+
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE homes SET kind = :kind WHERE kind IS NULL AND address = :address"),
+            {"kind": home_kinds.SEED, "address": home_kinds.SEED_ADDRESS},
+        )
+        conn.execute(
+            text("UPDATE homes SET kind = :kind WHERE kind IS NULL AND address LIKE :pattern"),
+            {"kind": home_kinds.SAMPLE, "pattern": "%" + home_kinds.SAMPLE_ADDRESS_SUFFIX},
+        )
+        conn.execute(text("UPDATE homes SET kind = :kind WHERE kind IS NULL"), {"kind": home_kinds.USER})
+
+
 def init_db():
     from app import models  # noqa: F401 -- ensure models are registered on Base
 
     Base.metadata.create_all(bind=engine)
     _add_missing_columns()
     _add_missing_indexes()
+    _backfill_home_kind()
 
 
 def get_db():

@@ -3,6 +3,7 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
+from app import home_kinds
 from app.agents.base import Tool, execute_tool
 from app.claude_client import create_message
 from app.config import settings
@@ -46,7 +47,7 @@ def build_tools(db: Session, onboarding_session: OnboardingSession) -> list[Tool
     ) -> dict:
         if onboarding_session.home_id is not None:
             return {"error": "A home already exists for this session."}
-        home = Home(address=address, zip_code=zip_code, owner_name=owner_name, email=email)
+        home = Home(address=address, zip_code=zip_code, owner_name=owner_name, email=email, kind=home_kinds.USER)
         db.add(home)
         db.commit()
         db.refresh(home)

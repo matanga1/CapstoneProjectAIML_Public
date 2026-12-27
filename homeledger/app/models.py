@@ -46,6 +46,10 @@ class Home(Base):
     owner_name = Column(String(120), nullable=False)
     email = Column(String(255), nullable=True)
     current_tick = Column(Integer, nullable=False, default=0)
+    # "seed" | "sample" | "user" (see app/home_kinds.py). Plain String, same
+    # auto-migration reasoning as the other soft enums. Existing rows are
+    # backfilled at startup by db._backfill_home_kind().
+    kind = Column(String(10), nullable=True, default="user")
     # When the owner last opened the dashboard (written at most once an
     # hour). NULL means "never since this column existed", so activity falls
     # back to created_at. The daily tick uses it to skip abandoned homes.

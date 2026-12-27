@@ -3,6 +3,7 @@ from typing import Optional
 
 from sqlalchemy.orm import Session
 
+from app import home_kinds
 from app.db import SessionLocal, init_db
 from app.models import (
     AgentLogEntry,
@@ -24,7 +25,7 @@ from app.tools import mock_tools
 # the real cadence ends up being something other than daily.
 STALE_AFTER_TICKS = 2
 
-DEMO_ADDRESS = "142 Maple Grove Ct, Springfield, IL"
+DEMO_ADDRESS = home_kinds.SEED_ADDRESS
 DEMO_ZIP = "62704"
 DEMO_OWNER = "Jordan Ellis"
 
@@ -37,7 +38,7 @@ def seed() -> None:
         if db.query(Home).first() is not None:
             return
 
-        home = Home(address=DEMO_ADDRESS, zip_code=DEMO_ZIP, owner_name=DEMO_OWNER, current_tick=0)
+        home = Home(address=DEMO_ADDRESS, zip_code=DEMO_ZIP, owner_name=DEMO_OWNER, current_tick=0, kind=home_kinds.SEED)
         db.add(home)
         db.flush()
 
